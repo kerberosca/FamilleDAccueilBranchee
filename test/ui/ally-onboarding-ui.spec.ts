@@ -36,7 +36,7 @@ test("distingue les deux courriels et récapitule une offre d'entretien forfaita
   await page.getByLabel("Montant forfaitaire suggéré ($)").fill("125");
   await page.getByRole("button", { name: "Suivant" }).click();
 
-  await page.getByRole("checkbox", { name: /Vérification d'antécédents judiciaires valide/ }).check();
+  await page.getByRole("checkbox", { name: /Je m'engage à fournir une attestation valide de vérification d'antécédents judiciaires/ }).check();
   await page.getByRole("checkbox", { name: "Deux références professionnelles *" }).check();
   const declarations = page.locator("label").filter({ hasText: /Je déclare|Je comprends|Je confirme que les informations|J'accepte que mon profil/ });
   for (const declaration of await declarations.all()) {
@@ -83,7 +83,7 @@ test("permet au tutorat à distance d'être offert partout au Québec", async ({
   await expect(page.getByText("Secteur desservi (distance)")).toHaveCount(0);
   await page.getByRole("button", { name: "Suivant" }).click();
 
-  await page.getByRole("checkbox", { name: /Vérification d'antécédents judiciaires valide/ }).check();
+  await page.getByRole("checkbox", { name: /Je m'engage à fournir une attestation valide de vérification d'antécédents judiciaires/ }).check();
   await page.getByRole("checkbox", { name: "Deux références professionnelles *" }).check();
   const declarations = page.locator("label").filter({ hasText: /Je déclare|Je comprends|Je confirme que les informations|J'accepte que mon profil/ });
   for (const declaration of await declarations.all()) {

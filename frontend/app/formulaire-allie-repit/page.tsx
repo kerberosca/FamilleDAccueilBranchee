@@ -46,14 +46,20 @@ export default function FormulaireAllieRepitPage() {
 
       <section className="space-y-2 border-t border-slate-700 pt-6">
         <h2 className="text-xl font-semibold text-white">Section 4 — Vérifications et engagement</h2>
+        <p className="text-sm">
+          Vous pouvez créer votre compte même si vous n&apos;avez pas encore demandé ou reçu votre attestation d&apos;antécédents.
+          Vous pourrez la téléverser après l&apos;inscription, dès qu&apos;elle sera disponible, depuis Mon profil.
+          Votre profil reste en attente de validation et non publié.
+        </p>
         <ul className="list-inside list-disc text-sm">
           <li>
-            Antécédents judiciaires, références professionnelles, preuve RCR. Lien suggéré pour l&apos;attestation de
+            Engagement obligatoire : je m&apos;engage à fournir une attestation valide de vérification d&apos;antécédents judiciaires avant la validation de mon profil. Lien suggéré pour l&apos;attestation de
             vérification de casier judiciaire :{" "}
             <a href="https://request.idqc.ca/" target="_blank" rel="noreferrer" className="text-cyan-300 underline hover:text-cyan-200">
               request.idqc.ca
             </a>
           </li>
+          <li>Deux références professionnelles et, si vous déclarez une certification RCR valide, une preuve de certification RCR</li>
           <li>Déclarations sur l&apos;exactitude des informations, le rôle d&apos;intermédiaire de FAB, l&apos;entente financière directe avec la famille, et la visibilité du profil</li>
         </ul>
       </section>

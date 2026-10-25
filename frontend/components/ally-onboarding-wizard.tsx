@@ -417,7 +417,10 @@ export function AllyOnboardingWizard({
           </p>
           <div className="rounded-xl border border-[#4e4771] bg-[#100c29]/70 p-3 text-sm text-slate-300">
             <p className="font-medium text-white">À préparer pour la prochaine étape</p>
-            <p className="mt-1">Immédiatement après la création du compte, vous pourrez téléverser :</p>
+            <p className="mt-1">
+              Vous pouvez créer votre compte même si vous n&apos;avez pas encore demandé ou reçu votre attestation d&apos;antécédents.
+              Après l&apos;inscription, vous pourrez téléverser les documents dès qu&apos;ils seront disponibles, ici ou depuis Mon profil :
+            </p>
             <ul className="mt-2 list-disc space-y-1 pl-5 text-slate-400">
               <li>une attestation de vérification des antécédents;</li>
               <li>votre preuve RCR si vous déclarez une certification valide;</li>
@@ -927,7 +930,11 @@ export function AllyOnboardingWizard({
         <Card className="space-y-3 p-4">
           <h2 className="text-lg font-semibold text-white">Section 4 - Documents et engagements requis</h2>
           <p className="text-sm text-slate-400">
-            Ces confirmations sont obligatoires pour soumettre votre candidature. Après la création du compte, vous pourrez téléverser immédiatement votre attestation d&apos;antécédents et, si applicable, votre preuve RCR. Les références professionnelles pourront être vérifiées ensuite par l&apos;équipe FAB.
+            Ces engagements et déclarations sont obligatoires pour soumettre votre candidature.{" "}
+            {isRegister
+              ? "Vous pouvez vous inscrire même si vous n'avez pas encore demandé ou reçu votre attestation d'antécédents. Après la création du compte, vous pourrez la téléverser dès qu'elle sera disponible, ici ou depuis Mon profil."
+              : "Vous pouvez mettre à jour votre candidature même si vous n'avez pas encore demandé ou reçu votre attestation d'antécédents. Vous pourrez la téléverser dès qu'elle sera disponible depuis Mon profil."}{" "}
+            La preuve RCR est également requise si vous déclarez une certification valide. Les références professionnelles pourront être vérifiées ensuite par l&apos;équipe FAB.
           </p>
           <p className="text-xs font-medium text-amber-200">* Obligatoire</p>
           <label className="flex items-start gap-2 text-sm text-slate-300">
@@ -935,7 +942,7 @@ export function AllyOnboardingWizard({
               setReg((r) => ({ ...r, section4: { ...r.section4, canProvideBackgroundCheck: v } }))
             )}
             <span>
-              Vérification d&apos;antécédents judiciaires valide *
+              Je m&apos;engage à fournir une attestation valide de vérification d&apos;antécédents judiciaires avant la validation de mon profil. *
               <a
                 href="https://request.idqc.ca/"
                 target="_blank"
@@ -1057,7 +1064,7 @@ export function AllyOnboardingWizard({
           </RecapSection>
 
           <RecapSection title="Documents et engagements" onEdit={() => setStep(editSteps.engagement)}>
-            <p>Vérification d&apos;antécédents : confirmée</p>
+            <p>Engagement à fournir l&apos;attestation : accepté</p>
             <p>Deux références professionnelles : confirmées</p>
             <p>Déclarations obligatoires : acceptées</p>
             {reg.section2.rcrValid === "yes" ? <p>Preuve de certification RCR : confirmée</p> : null}
