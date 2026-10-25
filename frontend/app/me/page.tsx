@@ -928,8 +928,8 @@ export default function MePage() {
             ) : null}
             <h3 className="text-base font-medium pt-2 border-t border-slate-700 mt-2">Vérification d&apos;antécédents judiciaires</h3>
             <p className="text-sm text-slate-400">
-              Pour être validé comme allié, une attestation de vérification des antécédents est requise. Vous pouvez la
-              téléverser ci-dessous dès la création de votre compte, ainsi que votre preuve RCR si vous avez déclaré une
+              Pour être validé comme allié, une attestation de vérification des antécédents est requise. Dès qu&apos;elle sera
+              disponible, vous pourrez la téléverser ci-dessous, ainsi que votre preuve RCR si vous avez déclaré une
               certification valide. Les références professionnelles pourront être vérifiées ultérieurement.
             </p>
             <ResourceDocumentsPanel token={accessToken} compact />
@@ -943,7 +943,7 @@ export default function MePage() {
                 className="rounded border-slate-600 bg-slate-800 text-cyan-500"
               />
               <span className="text-sm text-slate-300">
-                Je m&apos;engage à fournir une vérification d&apos;antécédents judiciaires
+                Je m&apos;engage à fournir une attestation valide de vérification d&apos;antécédents judiciaires avant la validation de mon profil.
               </span>
             </label>
             <h3 className="text-base font-medium pt-2 border-t border-slate-700 mt-2">Candidature allié (formulaire officiel)</h3>

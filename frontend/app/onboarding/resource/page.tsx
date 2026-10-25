@@ -72,7 +72,7 @@ export default function ResourceOnboardingPage() {
         {success ? (
           <div className="space-y-4">
             <Alert tone="info">
-              Compte allié créé. Ajoutez maintenant les documents requis pour compléter votre dossier de validation.{" "}
+              Compte allié créé. Votre profil est en attente de validation et n&apos;est pas publié. Ajoutez les documents requis dès qu&apos;ils seront disponibles, ici ou plus tard depuis Mon profil.{" "}
               <Link href="/me" className="font-medium text-[#b9ccff] underline hover:text-[#d3dfff]">
                 Ouvrir mon profil
               </Link>

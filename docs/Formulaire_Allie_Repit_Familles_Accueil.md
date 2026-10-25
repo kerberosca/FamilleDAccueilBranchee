@@ -99,9 +99,12 @@ ______________________________________________________________________________
 
 ## SECTION 4 — Vérifications et engagement
 
+Vous pouvez créer votre compte même si vous n’avez pas encore demandé ou reçu votre attestation d’antécédents. Vous pourrez la téléverser après l’inscription, dès qu’elle sera disponible, depuis Mon profil. Votre profil reste en attente de validation et non publié.
+
+- ☐ Je m’engage à fournir une attestation valide de vérification d’antécédents judiciaires avant la validation de mon profil. **Obligatoire.** Lien suggéré pour l'attestation de vérification de casier judiciaire : https://request.idqc.ca/
+
 **Je suis en mesure de fournir (sur demande) :**
 
-- ☐ Vérification d’antécédents judiciaires valide - lien suggéré pour l'attestation de vérification de casier judiciaire : https://request.idqc.ca/  
 - ☐ Deux références professionnelles  
 - ☐ Preuve de certification RCR  
 
