@@ -3,9 +3,10 @@
 import Link from "next/link";
 import Image from "next/image";
 import { usePathname, useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Button } from "./ui/button";
 import { useAuth } from "../lib/auth-context";
+import { apiGet, apiPost } from "../lib/api";
 import { getRoleFromAccessToken } from "../lib/jwt-role";
 import { useDevMode } from "../lib/dev-mode";
 import { useMaintenance } from "../lib/maintenance-context";
@@ -46,7 +47,7 @@ function NavLink({
 
 export function AppFrame({ children }: { children: React.ReactNode }) {
   const router = useRouter();
-  const { accessToken, isAuthenticated, logout } = useAuth();
+  const { accessToken, isAuthenticated, logout, setTokens } = useAuth();
   const { isDevMode, setDevMode } = useDevMode();
   const { maintenance } = useMaintenance();
   const pathname = usePathname();
@@ -55,6 +56,18 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
   const canUseSearch = !isAuthenticated || userRole === "FAMILY" || userRole === "ADMIN";
   const canUseMessages = userRole === "FAMILY" || userRole === "RESOURCE" || userRole === "ADMIN";
   const canUseAdmin = userRole === "ADMIN";
+  const [availableRoles, setAvailableRoles] = useState<string[]>([]);
+  const [switchingRole, setSwitchingRole] = useState(false);
+  const [switchError, setSwitchError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!accessToken) { setAvailableRoles([]); return; }
+    let cancelled = false;
+    void apiGet<{ availableRoles?: string[] }>("/users/me", { token: accessToken })
+      .then((me) => { if (!cancelled) setAvailableRoles(me.availableRoles ?? []); })
+      .catch(() => { if (!cancelled) setAvailableRoles([]); });
+    return () => { cancelled = true; };
+  }, [accessToken]);
 
   if (maintenance === true && pathname !== "/admin" && pathname !== "/login") {
     return <MaintenancePage />;
@@ -71,6 +84,22 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
 
   const handleNavClick = (e: React.MouseEvent) => {
     if (!confirmNavigationIfDirty()) e.preventDefault();
+  };
+
+  const switchAccountSpace = async () => {
+    if (!accessToken || !confirmNavigationIfDirty()) return;
+    const role = userRole === "FAMILY" ? "RESOURCE" : "FAMILY";
+    setSwitchingRole(true);
+    setSwitchError(null);
+    try {
+      const response = await apiPost<{ accessToken: string }>("/auth/active-role", { token: accessToken, body: { role } });
+      setTokens(response.accessToken, null);
+      router.push("/me");
+    } catch (error) {
+      setSwitchError(error instanceof Error ? error.message : "Changement d’espace impossible.");
+    } finally {
+      setSwitchingRole(false);
+    }
   };
 
   const handleLogout = async () => {
@@ -133,6 +162,13 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
             </nav>
           </div>
           <div className="flex items-center gap-2 sm:gap-3">
+            {availableRoles.includes("FAMILY") && availableRoles.includes("RESOURCE") && userRole !== "ADMIN" ? (
+              <button type="button" onClick={switchAccountSpace} disabled={switchingRole}
+                className="rounded-lg border border-cyan-500/50 bg-[#1d1840] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#292358] disabled:opacity-50">
+                {switchingRole ? "Changement…" : userRole === "FAMILY" ? "Espace Famille · Passer en Allié" : "Espace Allié · Passer en Famille"}
+              </button>
+            ) : null}
+            {switchError ? <span role="alert" className="text-xs text-red-300">{switchError}</span> : null}
             <Link
               href="/infolettre"
               onClick={handleNavClick}

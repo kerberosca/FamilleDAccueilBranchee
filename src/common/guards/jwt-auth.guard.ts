@@ -23,6 +23,9 @@ export class JwtAuthGuard extends AuthGuard("jwt") {
   }
 
   handleRequest<TUser = JwtPayload>(err: unknown, user: TUser) {
+    if (err instanceof ForbiddenException) {
+      throw err;
+    }
     if (err || !user) {
       throw new UnauthorizedException("Votre session est invalide ou a expiré.");
     }

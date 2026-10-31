@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   Logger,
   ServiceUnavailableException,
@@ -43,6 +44,7 @@ import {
   parseAndValidateAllyRegistration
 } from "./ally-registration.validation";
 import { RegisterDto } from "./dto/register.dto";
+import { AddRoleDto } from "./dto/add-role.dto";
 
 const PASSWORD_RESET_TOKEN_TTL_MS = 60 * 60 * 1000; // 1 h
 const EMAIL_VERIFICATION_TOKEN_TTL_MS = 24 * 60 * 60 * 1000; // 24 h
@@ -72,20 +74,10 @@ export class AuthService {
     if (input.role === Role.ADMIN) {
       throw new BadRequestException("La création d'un compte administrateur est désactivée.");
     }
-    if (input.role === Role.RESOURCE && input.allyType == null) {
-	      throw new BadRequestException("Le type d'allié (Gardien compétent, Entretien Ménage ou Tutorat) est obligatoire.");
-    }
-    if (input.role === Role.RESOURCE) {
-      if (!input.contactPhone?.trim()) {
-        throw new BadRequestException("Le téléphone est obligatoire pour créer un compte allié.");
-      }
-      if (input.allyRegistration == null) {
-        throw new BadRequestException("Le formulaire d'inscription allié (allyRegistration) est obligatoire.");
-      }
-    }
+    validateAllyInput(input);
     const existing = await this.prisma.user.findUnique({ where: { email: input.email.toLowerCase() } });
     if (existing) {
-      throw new ConflictException("Cette adresse courriel est déjà utilisée.");
+      throw new ConflictException("Cette adresse courriel est déjà utilisée. Connectez-vous pour ajouter un autre espace à votre compte.");
     }
 
     const passwordHash = await argon2.hash(input.password);
@@ -97,41 +89,7 @@ export class AuthService {
       | undefined;
 
     if (input.role === Role.RESOURCE) {
-      const reg = parseAndValidateAllyRegistration(input.allyRegistration, input.allyType!);
-	      const allyLabel = allyTypeToPublicLabel(input.allyType!);
-      const fromReg = buildSkillsTagsFromRegistration(reg, allyLabel, input.allyType!);
-      const skillsTags = [...new Set(fromReg)];
-      const hourlyRaw = parseFloat(reg.section3.hourlyRateSuggested.replace(",", "."));
-      const bioText = input.bio?.trim() ? input.bio : reg.section2.approachChildren;
-      const availability = buildAvailabilityFromRegistration(reg) as Prisma.InputJsonValue;
-
-      resourceProfile = {
-        create: {
-          allyType: input.allyType!,
-          displayName: input.displayName,
-          postalCode: normalizePostalCode(input.postalCode),
-          city: input.city,
-          region: input.region,
-          streetAddress: reg.section1.streetAddress,
-          bio: bioText,
-          skillsTags,
-          hourlyRate: hourlyRaw,
-          rateType: reg.section3.rateType ?? ResourceRateType.HOURLY,
-          serviceDeliveryMode:
-            input.allyType === AllyType.AUTRES
-              ? reg.section3.serviceDeliveryMode
-              : ResourceServiceDeliveryMode.IN_PERSON,
-          availability,
-          contactEmail: reg.section1.contactEmail,
-          contactPhone: input.contactPhone!.trim(),
-          allyRegistration: JSON.parse(JSON.stringify(reg)) as Prisma.InputJsonValue,
-          allyDeclarationsAcceptedAt: new Date(),
-          onboardingState: ResourceOnboardingState.PENDING_VERIFICATION,
-          verificationStatus: ResourceVerificationStatus.PENDING_VERIFICATION,
-          publishStatus: ResourcePublishStatus.HIDDEN,
-          backgroundCheckStatus: BackgroundCheckStatus.REQUESTED
-        }
-      };
+      resourceProfile = { create: buildResourceProfile(input) };
     }
 
     const created = await this.prisma.user.create({
@@ -200,6 +158,75 @@ export class AuthService {
     };
   }
 
+  async addRole(userId: string, input: AddRoleDto) {
+    if (input.role !== Role.FAMILY && input.role !== Role.RESOURCE) {
+      throw new BadRequestException("Seuls les espaces Famille et Allié peuvent être ajoutés.");
+    }
+    validateAllyInput(input);
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      include: { familyProfile: { select: { id: true } }, resourceProfile: { select: { id: true } } }
+    });
+    if (!user || user.status !== UserStatus.ACTIVE || user.role === Role.ADMIN) {
+      throw new ForbiddenException("Ce compte ne peut pas ajouter d'espace.");
+    }
+    if ((user.role === Role.FAMILY && !user.familyProfile) ||
+      (user.role === Role.RESOURCE && !user.resourceProfile)) {
+      throw new ForbiddenException("Le profil initial de ce compte est introuvable.");
+    }
+    if (input.role === Role.FAMILY ? user.familyProfile : user.resourceProfile) {
+      throw new ConflictException("Cet espace existe déjà dans votre compte.");
+    }
+    if (input.role === Role.RESOURCE) {
+      // Validate the complete candidature before any database write.
+      buildResourceProfile(input);
+    }
+    let created;
+    try {
+      created = await this.prisma.user.update({
+        where: { id: userId },
+        data: input.role === Role.FAMILY
+          ? { familyProfile: { create: {
+              displayName: input.displayName,
+              postalCode: normalizePostalCode(input.postalCode),
+              city: input.city,
+              region: input.region,
+              bio: input.bio,
+              needsTags: input.tags ?? []
+            } } }
+          : { resourceProfile: { create: buildResourceProfile(input) } },
+        include: { resourceProfile: true }
+      });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+        throw new ConflictException("Cet espace existe déjà dans votre compte.");
+      }
+      throw error;
+    }
+    if (input.role === Role.RESOURCE && created.resourceProfile) {
+      await this.trainingService.ensureEnrollment(created.resourceProfile.id);
+      void this.allyWebhooksService.sendApplicationEvent("ally.application.created", {
+        ...created.resourceProfile, user: { email: created.email }
+      });
+      void this.sendAllyWelcomeEmail({ to: created.email, displayName: input.displayName, allyTypeLabel: allyTypeToPublicLabel(input.allyType!) });
+      void this.sendTeamNewAllyEmail({ displayName: input.displayName, email: created.email, allyTypeLabel: allyTypeToPublicLabel(input.allyType!), city: input.city });
+    } else if (input.role === Role.FAMILY) {
+      void this.sendTeamNewFamilyEmail({ displayName: input.displayName, email: created.email, city: input.city });
+    }
+    const tokens = await this.generateAndPersistTokens(created, input.role);
+    return { user: sanitizeUser(created, input.role, await this.getAvailableRoles(created.id)), ...tokens };
+  }
+
+  async setActiveRole(userId: string, role: Role) {
+    const user = await this.prisma.user.findUnique({ where: { id: userId }, include: { familyProfile: true, resourceProfile: true } });
+    if (!user || user.status !== UserStatus.ACTIVE || role === Role.ADMIN || user.role === Role.ADMIN ||
+      (role === Role.FAMILY && !user.familyProfile) || (role === Role.RESOURCE && !user.resourceProfile)) {
+      throw new ForbiddenException("Cet espace n'est pas disponible pour ce compte.");
+    }
+    const tokens = await this.generateAndPersistTokens(user, role);
+    return { user: sanitizeUser(user, role, availableRoles(user)), ...tokens };
+  }
+
   async login(email: string, password: string) {
     const user = await this.prisma.user.findUnique({ where: { email: email.toLowerCase() } });
     if (!user) {
@@ -217,10 +244,10 @@ export class AuthService {
       throw new ServiceUnavailableException("Connexion impossible pendant la maintenance.");
     }
     const tokens = await this.generateAndPersistTokens(user);
-    return { user: sanitizeUser(user), ...tokens };
+    return { user: sanitizeUser(user, user.role, await this.getAvailableRoles(user.id)), ...tokens };
   }
 
-  async refresh(userId: string, refreshToken: string) {
+  async refresh(userId: string, refreshToken: string, role?: Role) {
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
     if (!user || !user.refreshTokenHash) {
       throw new UnauthorizedException("Votre session est invalide ou a expiré.");
@@ -233,17 +260,21 @@ export class AuthService {
     if (maintenanceActive && user.role !== Role.ADMIN) {
       throw new ServiceUnavailableException("Connexion impossible pendant la maintenance.");
     }
-    const tokens = await this.generateAndPersistTokens(user);
-    return { user: sanitizeUser(user), ...tokens };
+    const activeRole = role ?? user.role;
+    if (!await this.hasRole(user.id, activeRole)) {
+      throw new UnauthorizedException("Cet espace n'est plus disponible pour ce compte.");
+    }
+    const tokens = await this.generateAndPersistTokens(user, activeRole);
+    return { user: sanitizeUser(user, activeRole, await this.getAvailableRoles(user.id)), ...tokens };
   }
 
   async refreshWithToken(refreshToken: string) {
     const secret = this.configService.getOrThrow<string>("JWT_REFRESH_SECRET");
     try {
-      const payload = await this.jwtService.verifyAsync<{ sub: string }>(refreshToken, {
+      const payload = await this.jwtService.verifyAsync<{ sub: string; role: Role }>(refreshToken, {
         secret
       });
-      return this.refresh(payload.sub, refreshToken);
+      return this.refresh(payload.sub, refreshToken, payload.role);
     } catch (error) {
       if (error instanceof UnauthorizedException) {
         throw error;
@@ -448,10 +479,26 @@ export class AuthService {
     }
   }
 
-  private async generateAndPersistTokens(user: User): Promise<TokenPair> {
+  private async getAvailableRoles(userId: string): Promise<Role[]> {
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { role: true, familyProfile: { select: { id: true } }, resourceProfile: { select: { id: true } } }
+    });
+    return user ? availableRoles(user) : [];
+  }
+
+  private async hasRole(userId: string, role: Role): Promise<boolean> {
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { role: true, familyProfile: { select: { id: true } }, resourceProfile: { select: { id: true } } }
+    });
+    return Boolean(user && (role === user.role || availableRoles(user).includes(role)));
+  }
+
+  private async generateAndPersistTokens(user: User, activeRole: Role = user.role): Promise<TokenPair> {
     const payload = {
       sub: user.id,
-      role: user.role,
+      role: activeRole,
       status: user.status,
       email: user.email
     };
@@ -471,15 +518,64 @@ export class AuthService {
   }
 }
 
-function sanitizeUser(user: User) {
+function sanitizeUser(user: User, activeRole: Role = user.role, roles: Role[] = [user.role]) {
   return {
     id: user.id,
     email: user.email,
     emailVerifiedAt: user.emailVerifiedAt,
-    role: user.role,
+    role: activeRole,
+    availableRoles: roles,
     status: user.status,
     createdAt: user.createdAt,
     updatedAt: user.updatedAt
+  };
+}
+
+function availableRoles(user: { role: Role; familyProfile: unknown; resourceProfile: unknown }): Role[] {
+  return user.role !== Role.ADMIN && user.familyProfile && user.resourceProfile
+    ? [Role.FAMILY, Role.RESOURCE]
+    : [user.role];
+}
+
+function validateAllyInput(input: AddRoleDto) {
+  if (input.role !== Role.RESOURCE) return;
+  if (input.allyType == null) {
+    throw new BadRequestException("Le type d'allié (Gardien compétent, Entretien Ménage ou Tutorat) est obligatoire.");
+  }
+  if (!input.contactPhone?.trim()) {
+    throw new BadRequestException("Le téléphone est obligatoire pour créer un compte allié.");
+  }
+  if (input.allyRegistration == null) {
+    throw new BadRequestException("Le formulaire d'inscription allié (allyRegistration) est obligatoire.");
+  }
+}
+
+function buildResourceProfile(input: AddRoleDto): Prisma.ResourceProfileUncheckedCreateWithoutUserInput {
+  const reg = parseAndValidateAllyRegistration(input.allyRegistration, input.allyType!);
+  const allyLabel = allyTypeToPublicLabel(input.allyType!);
+  const skillsTags = [...new Set(buildSkillsTagsFromRegistration(reg, allyLabel, input.allyType!))];
+  return {
+    allyType: input.allyType!,
+    displayName: input.displayName,
+    postalCode: normalizePostalCode(input.postalCode),
+    city: input.city,
+    region: input.region,
+    streetAddress: reg.section1.streetAddress,
+    bio: input.bio?.trim() ? input.bio : reg.section2.approachChildren,
+    skillsTags,
+    hourlyRate: parseFloat(reg.section3.hourlyRateSuggested.replace(",", ".")),
+    rateType: reg.section3.rateType ?? ResourceRateType.HOURLY,
+    serviceDeliveryMode: input.allyType === AllyType.AUTRES
+      ? reg.section3.serviceDeliveryMode : ResourceServiceDeliveryMode.IN_PERSON,
+    availability: buildAvailabilityFromRegistration(reg) as Prisma.InputJsonValue,
+    contactEmail: reg.section1.contactEmail,
+    contactPhone: input.contactPhone!.trim(),
+    allyRegistration: JSON.parse(JSON.stringify(reg)) as Prisma.InputJsonValue,
+    allyDeclarationsAcceptedAt: new Date(),
+    onboardingState: ResourceOnboardingState.PENDING_VERIFICATION,
+    verificationStatus: ResourceVerificationStatus.PENDING_VERIFICATION,
+    publishStatus: ResourcePublishStatus.HIDDEN,
+    backgroundCheckStatus: BackgroundCheckStatus.REQUESTED
   };
 }
 

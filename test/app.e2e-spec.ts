@@ -1769,6 +1769,153 @@ describe("Smoke e2e", () => {
     expect(res.body.message).toBeDefined();
   });
 
+  it("ajoute un espace Allié au compte Famille et conserve le rôle actif au renouvellement", async () => {
+    const client = request.agent(app.getHttpServer());
+    const email = "double-famille-allie@local.test";
+    const auth = app.get(AuthService);
+    const original = await prisma.user.create({ data: {
+      email, passwordHash: await argon2.hash("Bienvenue123!"), role: Role.FAMILY,
+      familyProfile: { create: { displayName: "Famille double", postalCode: "H2X1Y4", city: "Montreal", region: "QC", needsTags: [] } }
+    } });
+    const initialToken = (await auth.issueTokensForUser(original.id)).accessToken;
+    await expect(auth.register({
+      email, password: "AutrePasse123!", role: Role.RESOURCE, displayName: "Allié double",
+      postalCode: "H2X1Y4", city: "Montreal", region: "QC", allyType: AllyType.GARDIENS,
+      contactPhone: "514-555-1212", allyRegistration: validAllyRegistration()
+    })).rejects.toThrow("Cette adresse courriel est déjà utilisée");
+    await client.post("/api/v1/auth/roles").send({ role: Role.RESOURCE }).expect(401);
+    const added = await client.post("/api/v1/auth/roles")
+      .set("Authorization", `Bearer ${initialToken}`)
+      .send({ role: Role.RESOURCE, displayName: "Allié double", postalCode: "H2X1Y4", city: "Montreal",
+        region: "QC", allyType: AllyType.GARDIENS, contactPhone: "514-555-1212",
+        allyRegistration: validAllyRegistration() })
+      .expect(201);
+    expect(added.body.user.role).toBe(Role.RESOURCE);
+    expect(added.body.user.availableRoles).toEqual([Role.FAMILY, Role.RESOURCE]);
+    const user = await prisma.user.findUniqueOrThrow({ where: { email }, include: { familyProfile: true, resourceProfile: true } });
+    expect(user.role).toBe(Role.FAMILY);
+    expect(user.familyProfile).toBeTruthy();
+    expect(user.resourceProfile?.verificationStatus).toBe(ResourceVerificationStatus.PENDING_VERIFICATION);
+    expect(user.resourceProfile?.publishStatus).toBe(ResourcePublishStatus.HIDDEN);
+    await client.get("/api/v1/billing/family/subscription")
+      .set("Authorization", `Bearer ${added.body.accessToken}`).expect(403);
+    const switched = await auth.setActiveRole(user.id, Role.RESOURCE);
+    const refreshed = await auth.refreshWithToken(switched.refreshToken);
+    expect(refreshed.user.role).toBe(Role.RESOURCE);
+    const family = await client.post("/api/v1/auth/active-role")
+      .set("Authorization", `Bearer ${refreshed.accessToken}`)
+      .send({ role: Role.FAMILY }).expect(201);
+    expect(family.body.user.role).toBe(Role.FAMILY);
+    const me = await client.get("/api/v1/users/me")
+      .set("Authorization", `Bearer ${family.body.accessToken}`).expect(200);
+    expect(me.body.availableRoles).toEqual([Role.FAMILY, Role.RESOURCE]);
+    await client.post("/api/v1/auth/roles")
+      .set("Authorization", `Bearer ${family.body.accessToken}`)
+      .send({ role: Role.FAMILY, displayName: "Doublon", postalCode: "H2X1Y4", city: "Montreal", region: "QC" })
+      .expect(409);
+    const admin = await prisma.user.findFirstOrThrow({ where: { role: Role.ADMIN } });
+    const adminToken = (await app.get(AuthService).issueTokensForUser(admin.id)).accessToken;
+    const families = await client.get(`/api/v1/users/families?query=${encodeURIComponent(email)}&testProfile=all`)
+      .set("Authorization", `Bearer ${adminToken}`).expect(200);
+    expect(families.body.items.some((item: { id: string }) => item.id === user.id)).toBe(true);
+    const allies = await client.get(`/api/v1/profiles/resources/admin?query=${encodeURIComponent(email)}&testProfile=all`)
+      .set("Authorization", `Bearer ${adminToken}`).expect(200);
+    expect(allies.body.items.some((item: { id: string }) => item.id === user.resourceProfile!.id)).toBe(true);
+    await client.patch(`/api/v1/users/${user.id}/role`)
+      .set("Authorization", `Bearer ${adminToken}`).send({ role: Role.RESOURCE }).expect(400);
+    await client.delete(`/api/v1/profiles/resource/${user.resourceProfile!.id}`)
+      .set("Authorization", `Bearer ${adminToken}`).expect(200);
+    const remaining = await prisma.user.findUniqueOrThrow({ where: { id: user.id }, include: { familyProfile: true, resourceProfile: true } });
+    expect(remaining.familyProfile).toBeTruthy();
+    expect(remaining.resourceProfile).toBeNull();
+    await client.get("/api/v1/profiles/me")
+      .set("Authorization", `Bearer ${added.body.accessToken}`).expect(403);
+  });
+
+  it("ajoute un espace Famille au compte Allié sans ouvrir la facturation", async () => {
+    const email = "double-allie-famille@local.test";
+    const original = await prisma.user.create({ data: {
+      email, passwordHash: await argon2.hash("Bienvenue123!"), role: Role.RESOURCE,
+      resourceProfile: { create: { displayName: "Allié initial", postalCode: "H2X1Y4", city: "Montreal", region: "QC", skillsTags: [] } }
+    } });
+    const initialToken = (await app.get(AuthService).issueTokensForUser(original.id)).accessToken;
+    const added = await request(app.getHttpServer()).post("/api/v1/auth/roles")
+      .set("Authorization", `Bearer ${initialToken}`)
+      .send({ role: Role.FAMILY, displayName: "Famille seconde", postalCode: "H2X1Y4", city: "Montreal", region: "QC" })
+      .expect(201);
+    expect(added.body.user.role).toBe(Role.FAMILY);
+    const user = await prisma.user.findUniqueOrThrow({ where: { email }, include: { familyProfile: true, resourceProfile: true } });
+    expect(user.role).toBe(Role.RESOURCE);
+    expect(user.familyProfile).toBeTruthy();
+    expect(user.resourceProfile).toBeTruthy();
+    const subscription = await request(app.getHttpServer()).get("/api/v1/billing/family/subscription")
+      .set("Authorization", `Bearer ${added.body.accessToken}`).expect(200);
+    expect(subscription.body.hasPremiumAccess).toBe(false);
+    await request(app.getHttpServer()).post("/api/v1/auth/active-role")
+      .set("Authorization", `Bearer ${added.body.accessToken}`).send({ role: Role.ADMIN }).expect(403);
+    const admin = await prisma.user.findFirstOrThrow({ where: { role: Role.ADMIN } });
+    const adminToken = (await app.get(AuthService).issueTokensForUser(admin.id)).accessToken;
+    await request(app.getHttpServer()).delete(`/api/v1/users/families/${user.id}`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ reason: "Vérification du retrait d'un seul espace" }).expect(200);
+    const remaining = await prisma.user.findUniqueOrThrow({ where: { id: user.id }, include: { familyProfile: true, resourceProfile: true } });
+    expect(remaining.familyProfile).toBeNull();
+    expect(remaining.resourceProfile).toBeTruthy();
+    expect(remaining.role).toBe(Role.RESOURCE);
+    await request(app.getHttpServer()).get("/api/v1/profiles/me")
+      .set("Authorization", `Bearer ${added.body.accessToken}`).expect(403);
+  });
+
+  it("distingue les messages de chaque espace et refuse de contacter son propre profil", async () => {
+    const auth = app.get(AuthService);
+    const owner = await prisma.user.create({ data: {
+      email: "double-messagerie@local.test", passwordHash: await argon2.hash("Bienvenue123!"), role: Role.FAMILY,
+      familyProfile: { create: { displayName: "Famille double", postalCode: "H2X1Y4", city: "Montreal", region: "QC", needsTags: [] } },
+      resourceProfile: { create: { displayName: "Allié double", postalCode: "H2X1Y4", city: "Montreal", region: "QC", skillsTags: [],
+        verificationStatus: ResourceVerificationStatus.VERIFIED, publishStatus: ResourcePublishStatus.PUBLISHED,
+        onboardingState: ResourceOnboardingState.PUBLISHED } }
+    }, include: { resourceProfile: true } });
+    const otherFamily = await prisma.user.create({ data: {
+      email: "autre-famille-messagerie@local.test", passwordHash: await argon2.hash("Bienvenue123!"), role: Role.FAMILY,
+      familyProfile: { create: { displayName: "Autre famille", postalCode: "H2X1Y4", city: "Montreal", region: "QC", needsTags: [] } }
+    } });
+    for (const userId of [owner.id, otherFamily.id]) {
+      await prisma.subscription.create({ data: { userId, status: SubscriptionStatus.ACTIVE,
+        environment: StripeEnvironment.LIVE, currentPeriodEnd: new Date(Date.now() + 86_400_000) } });
+    }
+    const ownerFamilyToken = (await auth.issueTokensForUser(owner.id)).accessToken;
+    const otherFamilyToken = (await auth.issueTokensForUser(otherFamily.id)).accessToken;
+    await request(app.getHttpServer()).post("/api/v1/messaging/conversations")
+      .set("Authorization", `Bearer ${ownerFamilyToken}`)
+      .send({ resourceProfileId: owner.resourceProfile!.id, initialMessage: "À moi-même" }).expect(403);
+    const conversation = await request(app.getHttpServer()).post("/api/v1/messaging/conversations")
+      .set("Authorization", `Bearer ${otherFamilyToken}`)
+      .send({ resourceProfileId: owner.resourceProfile!.id, initialMessage: "Bonjour allié" }).expect(201);
+    const allyToken = await request(app.getHttpServer()).post("/api/v1/auth/active-role")
+      .set("Authorization", `Bearer ${ownerFamilyToken}`).send({ role: Role.RESOURCE }).expect(201);
+    const reply = await request(app.getHttpServer()).post(`/api/v1/messaging/conversations/${conversation.body.id}/messages`)
+      .set("Authorization", `Bearer ${allyToken.body.accessToken}`)
+      .send({ content: "Bonjour famille" }).expect(201);
+    expectMessageWithRole(reply.body, "Bonjour allié", Role.FAMILY);
+    expectMessageWithRole(reply.body, "Bonjour famille", Role.RESOURCE);
+    const rows = await prisma.message.findMany({ where: { conversationId: conversation.body.id }, orderBy: { createdAt: "asc" } });
+    expect(rows.map((row) => row.senderRole)).toEqual([Role.FAMILY, Role.RESOURCE]);
+  });
+
+  it("supprime les deux profils lorsque leur titulaire supprime son compte", async () => {
+    const user = await prisma.user.create({ data: {
+      email: "double-suppression@local.test", passwordHash: await argon2.hash("Bienvenue123!"), role: Role.FAMILY,
+      familyProfile: { create: { displayName: "Famille à supprimer", postalCode: "H2X1Y4", city: "Montreal", region: "QC", needsTags: [] } },
+      resourceProfile: { create: { displayName: "Allié à supprimer", postalCode: "H2X1Y4", city: "Montreal", region: "QC", skillsTags: [] } }
+    }, include: { familyProfile: true, resourceProfile: true } });
+    const token = (await app.get(AuthService).issueTokensForUser(user.id)).accessToken;
+    await request(app.getHttpServer()).delete("/api/v1/auth/me")
+      .set("Authorization", `Bearer ${token}`).expect(200);
+    expect(await prisma.user.findUnique({ where: { id: user.id } })).toBeNull();
+    expect(await prisma.familyProfile.findUnique({ where: { id: user.familyProfile!.id } })).toBeNull();
+    expect(await prisma.resourceProfile.findUnique({ where: { id: user.resourceProfile!.id } })).toBeNull();
+  });
+
   it("verifie l'adresse de connexion et permet de renvoyer un lien", async () => {
     emailSendMock.mockClear();
     const registered = await request(app.getHttpServer())
@@ -3813,8 +3960,11 @@ describe("Smoke e2e", () => {
       .get("/api/v1/training/me")
       .set("Authorization", `Bearer ${resourceToken}`)
       .expect(200);
+    const ownEnrollment = await prisma.trainingEnrollment.findUniqueOrThrow({
+      where: { id: ownCourse.body.id }, include: { resourceProfile: { include: { user: true } } }
+    });
     const dashboard = await request(app.getHttpServer())
-      .get("/api/v1/training/admin/enrollments?status=PASSED&page=1&pageSize=5")
+      .get(`/api/v1/training/admin/enrollments?query=${encodeURIComponent(ownEnrollment.resourceProfile.user.email)}&page=1&pageSize=5`)
       .set("Authorization", `Bearer ${adminToken}`)
       .expect(200);
     expect(dashboard.body.stats).toEqual(

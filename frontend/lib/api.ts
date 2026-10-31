@@ -116,7 +116,7 @@ async function requestJson<T>(
       response.status === 401 &&
       !isRetryAfterRefresh &&
       typeof window !== "undefined" &&
-      !path.includes("/auth/refresh")
+      !path.includes("/auth/refresh") && !path.includes("/auth/login")
     ) {
       const newAccess = await tryRefresh();
       if (newAccess) {

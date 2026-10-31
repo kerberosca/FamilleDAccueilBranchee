@@ -763,7 +763,7 @@ export class BillingService implements OnModuleInit, OnModuleDestroy {
       }
     });
     const familyProfile = family?.familyProfile;
-    if (!family || family.role !== Role.FAMILY || !familyProfile) {
+    if (!family || !familyProfile) {
       throw new BadRequestException("Seul un compte famille peut accéder à la facturation.");
     }
     return { ...family, familyProfile };

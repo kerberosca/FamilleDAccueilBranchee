@@ -10,12 +10,14 @@ export class UsersService {
     private readonly billingService: BillingService
   ) {}
 
-  async getById(userId: string) {
-    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+  async getById(userId: string, activeRole?: Role) {
+    const user = await this.prisma.user.findUnique({ where: { id: userId }, include: { familyProfile: true, resourceProfile: true } });
     if (!user) {
       throw new NotFoundException("Compte introuvable.");
     }
-    return sanitizeUser(user);
+    return { ...sanitizeUser(user), role: activeRole ?? user.role,
+      availableRoles: user.familyProfile && user.resourceProfile && user.role !== Role.ADMIN
+        ? [Role.FAMILY, Role.RESOURCE] : [user.role] };
   }
 
   async updateStatus(userId: string, status: UserStatus, actorUserId?: string) {
@@ -27,9 +29,12 @@ export class UsersService {
   }
 
   async updateRole(userId: string, role: Role, actorUserId?: string) {
-    const target = await this.prisma.user.findUnique({ where: { id: userId } });
+    const target = await this.prisma.user.findUnique({ where: { id: userId }, include: { familyProfile: true, resourceProfile: true } });
     if (!target) {
       throw new NotFoundException("Compte introuvable.");
+    }
+    if (target.familyProfile && target.resourceProfile) {
+      throw new BadRequestException("Retirez d'abord un des deux profils avant de modifier le rôle du compte.");
     }
     if (target.role === Role.ADMIN && role !== Role.ADMIN) {
       const adminCount = await this.prisma.user.count({ where: { role: Role.ADMIN } });
@@ -49,7 +54,7 @@ export class UsersService {
 
   async bulkUpdateStatus(userIds: string[], status: UserStatus, actorUserId: string) {
     const result = await this.prisma.user.updateMany({
-      where: { id: { in: userIds }, role: "FAMILY" },
+      where: { id: { in: userIds }, familyProfile: { isNot: null } },
       data: { status }
     });
     await this.logAdminAction(actorUserId, "USER_STATUS_BULK_UPDATED", "USER", "bulk", { userIds, status });
@@ -77,7 +82,7 @@ export class UsersService {
     const testProfile = filters.testProfile === "only" ? "only" : filters.testProfile === "all" ? "all" : "exclude";
 
     const where = {
-      role: "FAMILY" as const,
+      familyProfile: { isNot: null },
       ...(statusFilter ? { status: statusFilter } : {}),
       ...(testProfile === "only"
         ? { familyProfile: { is: { isInternalTest: true } } }
@@ -102,6 +107,7 @@ export class UsersService {
         where,
         include: {
           familyProfile: true,
+          resourceProfile: { select: { id: true } },
           subscriptions: {
             orderBy: { updatedAt: "desc" },
             take: 10
@@ -120,6 +126,7 @@ export class UsersService {
       totalPages: Math.max(1, Math.ceil(total / pageSize)),
       items: families.map((family) => ({
         ...sanitizeUser(family),
+        hasResourceProfile: Boolean(family.resourceProfile),
         profile: family.familyProfile
           ? {
               id: family.familyProfile.id,
@@ -140,24 +147,39 @@ export class UsersService {
       where: { id: userId },
       include: {
         familyProfile: true,
-        subscriptions: true
+        subscriptions: true,
+        resourceProfile: true
       }
     });
     if (!user) {
       throw new NotFoundException("Famille introuvable.");
     }
-    if (user.role !== Role.FAMILY) {
+    if (!user.familyProfile) {
       throw new BadRequestException("Seul un compte famille peut etre supprime via cet endpoint.");
     }
 
     await this.billingService.cancelFamilySubscriptionsBeforeDeletion(userId);
-    await this.logAdminAction(actorUserId, "FAMILY_DELETED", "USER", userId, {
+    await this.logAdminAction(
+      actorUserId,
+      user.resourceProfile ? "FAMILY_PROFILE_DELETED" : "FAMILY_DELETED",
+      user.resourceProfile ? "FAMILY_PROFILE" : "USER",
+      user.resourceProfile ? user.familyProfile.id : userId,
+      {
       reason,
       email: user.email,
       displayName: user.familyProfile?.displayName ?? null,
-      subscriptionStatuses: user.subscriptions.map((subscription) => subscription.status)
+      subscriptionStatuses: user.subscriptions.map((subscription) => subscription.status),
+      remainingRole: user.resourceProfile ? Role.RESOURCE : null
     });
-    await this.prisma.user.delete({ where: { id: userId } });
+    if (user.resourceProfile) {
+      await this.prisma.$transaction([
+        this.prisma.subscription.deleteMany({ where: { userId } }),
+        this.prisma.familyProfile.delete({ where: { userId } }),
+        this.prisma.user.update({ where: { id: userId }, data: { role: Role.RESOURCE } })
+      ]);
+    } else {
+      await this.prisma.user.delete({ where: { id: userId } });
+    }
     return { success: true };
   }
 
@@ -166,7 +188,7 @@ export class UsersService {
       where: { id: userId },
       include: { familyProfile: true, subscriptions: true }
     });
-    if (!family || family.role !== Role.FAMILY || !family.familyProfile) {
+    if (!family || !family.familyProfile) {
       throw new NotFoundException("Famille introuvable.");
     }
     if (

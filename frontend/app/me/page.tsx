@@ -19,6 +19,7 @@ type MeResponse = {
   email: string;
   emailVerifiedAt?: string | null;
   role: string;
+  availableRoles?: string[];
   status: string;
   createdAt?: string;
   updatedAt?: string;
@@ -576,8 +577,14 @@ export default function MePage() {
               ) : null}
             </div>
             <p className="text-sm text-slate-400">
-              Rôle : {me.role === "ADMIN" ? "Administrateur" : me.role === "FAMILY" ? "Famille" : me.role === "RESOURCE" ? "Allié" : me.role}
+              Espace actif : {me.role === "ADMIN" ? "Administrateur" : me.role === "FAMILY" ? "Famille" : me.role === "RESOURCE" ? "Allié" : me.role}
             </p>
+            {me.role === "FAMILY" && !me.availableRoles?.includes("RESOURCE") ? (
+              <Link href="/onboarding/resource" className="inline-flex text-sm font-medium text-[#b9ccff] underline">Devenir allié avec ce compte</Link>
+            ) : null}
+            {me.role === "RESOURCE" && !me.availableRoles?.includes("FAMILY") ? (
+              <Link href="/onboarding/family" className="inline-flex text-sm font-medium text-[#b9ccff] underline">Ajouter un espace Famille à ce compte</Link>
+            ) : null}
           </Card>
         ) : null}
 

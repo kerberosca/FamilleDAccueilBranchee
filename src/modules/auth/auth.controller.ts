@@ -8,6 +8,8 @@ import { Public } from "../../common/decorators/public.decorator";
 import { JwtAuthGuard } from "../../common/guards/jwt-auth.guard";
 import { JwtPayload } from "../../common/types/jwt-payload.type";
 import { AuthService } from "./auth.service";
+import { AddRoleDto } from "./dto/add-role.dto";
+import { ActiveRoleDto } from "./dto/active-role.dto";
 import { LoginDto } from "./dto/login.dto";
 import { RefreshDto } from "./dto/refresh.dto";
 import { RegisterDto } from "./dto/register.dto";
@@ -38,6 +40,24 @@ export class AuthController {
       accessToken: result.accessToken,
       nextStepForResource: result.nextStepForResource ?? null
     };
+  }
+
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard)
+  @Post("roles")
+  async addRole(@CurrentUser() user: JwtPayload, @Body() body: AddRoleDto, @Res({ passthrough: true }) res: Response) {
+    const result = await this.authService.addRole(user.sub, body);
+    this.setRefreshCookie(res, result.refreshToken);
+    return { user: result.user, accessToken: result.accessToken };
+  }
+
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard)
+  @Post("active-role")
+  async setActiveRole(@CurrentUser() user: JwtPayload, @Body() body: ActiveRoleDto, @Res({ passthrough: true }) res: Response) {
+    const result = await this.authService.setActiveRole(user.sub, body.role);
+    this.setRefreshCookie(res, result.refreshToken);
+    return { user: result.user, accessToken: result.accessToken };
   }
 
   @Public()
