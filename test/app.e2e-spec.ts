@@ -20,6 +20,7 @@ import {
 import * as argon2 from "argon2";
 import { execSync } from "node:child_process";
 import { join } from "node:path";
+import { gzipSync } from "node:zlib";
 import request from "supertest";
 import Stripe from "stripe";
 import { setupApp } from "../src/app.setup";
@@ -155,6 +156,28 @@ describe("Smoke e2e", () => {
   it("GET /api/v1/health retourne ok", async () => {
     const res = await request(app.getHttpServer()).get("/api/v1/health").expect(200);
     expect(res.body).toEqual({ status: "ok" });
+  });
+
+  it("traite une requête JSON compressée valide et survit à des octets ajoutés après gzip", async () => {
+    const body = gzipSync(Buffer.from(JSON.stringify({ email: "absent@example.invalid", password: "secret123" })));
+    await request(app.getHttpServer())
+      .post("/api/v1/auth/login")
+      .set("Content-Type", "application/json")
+      .set("Content-Encoding", "gzip")
+      .serialize((value) => value)
+      .send(body)
+      .expect(401);
+
+    const malformed = Buffer.concat([body, Buffer.from([0xff])]);
+    const response = await request(app.getHttpServer())
+      .post("/api/v1/auth/login")
+      .set("Content-Type", "application/json")
+      .set("Content-Encoding", "gzip")
+      .serialize((value) => value)
+      .send(malformed);
+    expect([400, 500]).toContain(response.status);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await request(app.getHttpServer()).get("/api/v1/health").expect(200);
   });
 
   it("POST /api/v1/dev/login-as puis GET /api/v1/users/me", async () => {

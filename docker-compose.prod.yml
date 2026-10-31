@@ -1,6 +1,9 @@
 # Production sur VPS : build + run (pas de volumes dev)
 services:
   api:
+    mem_limit: 768m
+    memswap_limit: 1024m
+    pids_limit: 128
     build:
       context: .
       dockerfile: Dockerfile.api.prod
@@ -32,7 +35,10 @@ services:
     restart: unless-stopped
 
   postgres:
-    image: postgres:16
+    mem_limit: 256m
+    memswap_limit: 384m
+    pids_limit: 128
+    image: postgres:16.15
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
