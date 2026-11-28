@@ -37,7 +37,7 @@ Dans `/root/fab-demo`, copier `.env.demo.example` en `.env.demo`, créer des sec
 
 Les ports démo sont liés seulement à `127.0.0.1` : `3004` pour l'API et `3005` pour le frontend. PostgreSQL n'a aucun port publié. Le nom de projet Compose `fab-demo` et le volume `demo_postgres_data` séparent la démo du déploiement principal.
 Les conteneurs démo ont également des limites de mémoire et de processus; vérifier la mémoire disponible du VPS avant et après leur démarrage dans GestionVPS.
-La construction de l'API démo utilise Node 22 sur Debian 12 pour disposer du paquet OpenSSL requis par Prisma. La valeur par défaut du Dockerfile de production reste inchangée.
+La construction de l'API utilise par défaut Node 22.23.4 sur Debian 12 avec OpenSSL pour Prisma. L'argument `NODE_BASE_IMAGE`, utilisé aux deux étapes du Dockerfile, permet à la configuration démo de choisir sa propre image Node 22 sur Debian 12. Le frontend conserve également la base Node 22.23.4 de production.
 
 Dans la configuration Caddy du VPS, ajouter ce bloc distinct et conserver intact le bloc du site principal :
 
@@ -67,7 +67,7 @@ docker compose --env-file .env.demo -f docker-compose.demo.yml run --rm api-demo
 docker compose --env-file .env.demo -f docker-compose.demo.yml up -d api-demo frontend-demo
 ```
 
-Le seed est répétable : il met à jour les six profils fictifs sans effacer les visites en cours. Il refuse de s'exécuter si `DEMO_MODE` n'est pas activé ou si la base ne s'appelle pas `fab_demo`.
+Le seed est répétable : il met à jour les six profils fictifs sans effacer les visites en cours. Il refuse de s'exécuter si `DEMO_MODE` n'est pas activé ou si la base ne s'appelle pas `fab_demo`. La commande `npm run prisma:seed-demo` exécute le fichier compilé `dist/prisma/seed-demo.js` : elle nécessite donc une construction préalable de l'API, réalisée par la première commande ci-dessus. Pour l'exécuter directement en local, lancer d'abord `npm run build`. L'image finale ne dépend ainsi pas de `ts-node`, supprimé avec les dépendances de développement.
 
 Pour un aperçu local sur Windows, ajouter `-f docker-compose.demo.local.yml` à chaque commande Compose ci-dessus. L'adresse devient `http://localhost:3005/` et l'API `http://localhost:3004/api/v1`. Ce fichier d'ajustement ne doit pas être utilisé sur le VPS.
 

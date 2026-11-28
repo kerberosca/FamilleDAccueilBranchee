@@ -30,9 +30,10 @@ export type AllyRegisterSubmitPayload = {
 };
 
 type Props = {
-  mode: "register" | "update";
+  mode: "register" | "add" | "update";
   /** Inscription : appelé à la dernière étape. */
   onRegister?: (payload: AllyRegisterSubmitPayload) => Promise<void>;
+  onAdd?: (payload: Omit<AllyRegisterSubmitPayload, "email" | "password">) => Promise<void>;
   /** Mise à jour profil existant */
   onUpdate?: (payload: {
     allyRegistration: AllyRegistrationPayload;
@@ -125,6 +126,7 @@ const STEP_LABELS_REGISTER = [
 export function AllyOnboardingWizard({
   mode,
   onRegister,
+  onAdd,
   onUpdate,
   initialRegistration,
   initialDisplayName = "",
@@ -134,7 +136,8 @@ export function AllyOnboardingWizard({
   initialContactPhone = "",
   initialAllyType = null
 }: Props) {
-  const isRegister = mode === "register";
+  const isRegister = mode !== "update";
+  const isAdd = mode === "add";
   const [step, setStep] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -192,8 +195,8 @@ export function AllyOnboardingWizard({
       }
     } else {
       if (step === 1) {
-        if (!email.trim()) return "Courriel requis.";
-        if (password.length < 8) return "Mot de passe trop court.";
+        if (!isAdd && !email.trim()) return "Courriel requis.";
+        if (!isAdd && password.length < 8) return "Mot de passe trop court.";
         if (!acceptPolicy) return "Vous devez accepter la politique de confidentialité.";
       }
       if (step === 2) {
@@ -301,7 +304,12 @@ export function AllyOnboardingWizard({
     setError(null);
     try {
       const payloadReg = { ...reg, version: ALLY_REGISTRATION_VERSION };
-      if (isRegister && onRegister) {
+      if (isAdd && onAdd) {
+        await onAdd({
+          displayName: displayName.trim(), postalCode: postalCode.trim(), city: city.trim(), region: region.trim(),
+          allyType: allyType!, contactPhone: contactPhone.trim(), acceptPolicy, allyRegistration: payloadReg
+        });
+      } else if (isRegister && onRegister) {
         await onRegister({
           email: email.trim(),
           password,
@@ -447,7 +455,7 @@ export function AllyOnboardingWizard({
               et j&apos;accepte le traitement de mes données.
             </span>
           </label>
-          <label htmlFor="login-email" className="space-y-1 text-sm text-slate-300">
+          {isAdd ? <p className="text-sm text-slate-300">Votre candidature sera ajoutée à votre compte FAB connecté.</p> : <><label htmlFor="login-email" className="space-y-1 text-sm text-slate-300">
             <span className="font-medium">Adresse de connexion</span>
             <Input id="login-email" type="email" placeholder="nom@exemple.com" value={email} onChange={(e) => setEmail(e.target.value)} required />
             <span className="block text-xs text-slate-500">
@@ -463,6 +471,7 @@ export function AllyOnboardingWizard({
             required
           />
           <PasswordStrength password={password} />
+          </>}
           <div className="flex gap-2">
             <Button type="button" variant="secondary" onClick={goBack}>
               Retour
@@ -1006,7 +1015,7 @@ export function AllyOnboardingWizard({
           <p className="text-sm text-slate-400">
             Vérifiez l&apos;ensemble de votre candidature avant de l&apos;envoyer. Utilisez « Modifier » pour retourner directement à une section.
           </p>
-          {isRegister ? (
+          {isRegister && !isAdd ? (
             <RecapSection title="Compte FAB" onEdit={() => setStep(editSteps.account)}>
               <p><strong>Adresse de connexion :</strong> {email}</p>
               <p className="text-xs text-slate-400">Cette adresse sert à vous connecter et à recevoir les communications liées à votre compte et à votre formation.</p>
@@ -1074,7 +1083,7 @@ export function AllyOnboardingWizard({
               Retour
             </Button>
             <Button type="submit" disabled={loading}>
-              {loading ? "Envoi..." : isRegister ? "Créer mon compte allié" : "Enregistrer les modifications"}
+              {loading ? "Envoi..." : isAdd ? "Ajouter mon espace allié" : isRegister ? "Créer mon compte allié" : "Enregistrer les modifications"}
             </Button>
           </form>
         </Card>

@@ -21,6 +21,7 @@ type FamilyItem = {
   id: string;
   email: string;
   role: string;
+  hasResourceProfile?: boolean;
   status: "ACTIVE" | "BANNED";
   profile: { displayName: string; city: string; region: string; postalCode: string; isInternalTest: boolean } | null;
   subscription: {
@@ -54,7 +55,7 @@ type ResourceItem = {
   allyDeclarationsAcceptedAt?: string | null;
   serviceDeliveryMode: "IN_PERSON" | "REMOTE" | "BOTH";
   isInternalTest: boolean;
-  user: { id: string; email: string; status: string; role?: string; emailVerified?: boolean };
+  user: { id: string; email: string; status: string; role?: string; emailVerified?: boolean; hasFamilyProfile?: boolean };
 };
 type ResourcesResponse = PageMeta & { items: ResourceItem[] };
 
@@ -486,10 +487,12 @@ export default function AdminPage() {
     }
   };
 
-  const deleteFamily = async (userId: string, displayName: string, email: string) => {
+  const deleteFamily = async (userId: string, displayName: string, email: string, hasAllyProfile: boolean) => {
     if (!accessToken) return;
     const confirmed = window.confirm(
-      `Supprimer definitivement la famille "${displayName}" (${email}) ?\n\nAction reservee aux cas clairs : doublon, compte test, demande legale ou erreur d'inscription. Cette action supprime le compte, le profil, les conversations, les messages et les abonnements lies.`
+      hasAllyProfile
+        ? `Supprimer définitivement le profil Famille « ${displayName} » (${email}) ? Les conversations et abonnements Famille seront retirés. Le compte et son espace Allié seront conservés.`
+        : `Supprimer definitivement la famille "${displayName}" (${email}) ?\n\nAction reservee aux cas clairs : doublon, compte test, demande legale ou erreur d'inscription. Cette action supprime le compte, le profil, les conversations, les messages et les abonnements lies.`
     );
     if (!confirmed) return;
 
@@ -658,10 +661,12 @@ export default function AdminPage() {
     setSelectedResourceIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   };
 
-  const deleteResource = async (resourceId: string, displayName: string) => {
+  const deleteResource = async (resourceId: string, displayName: string, hasFamilyProfile: boolean) => {
     if (!accessToken) return;
     const confirmed = window.confirm(
-      `Supprimer définitivement l'allié « ${displayName} » ? Cette action est irréversible (compte et profil effacés de la base).`
+      hasFamilyProfile
+        ? `Supprimer définitivement le profil Allié « ${displayName} » ? Le compte et son espace Famille seront conservés.`
+        : `Supprimer définitivement l'allié « ${displayName} » ? Cette action est irréversible (compte et profil effacés de la base).`
     );
     if (!confirmed) return;
     setBusyId(resourceId);
@@ -855,6 +860,7 @@ export default function AdminPage() {
                       </label>
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="text-xs text-slate-500">Rôle:</span>
+                        {family.hasResourceProfile ? <span className="text-xs text-cyan-200">Famille + Allié</span> : (
                         <select
                           className={SELECT_CLASS}
                           value={family.role}
@@ -865,6 +871,7 @@ export default function AdminPage() {
                           <option value="RESOURCE">Allié</option>
                           <option value="ADMIN">Administrateur</option>
                         </select>
+                        )}
                       </div>
                       <div className="flex flex-wrap gap-2">
                         <Button variant="secondary" disabled={busyId === family.id || family.status === "ACTIVE"} onClick={() => void updateFamilyStatus(family.id, "ACTIVE")}>
@@ -893,11 +900,11 @@ export default function AdminPage() {
                           variant="secondary"
                           disabled={busyId === `delete-family-${family.id}`}
                           onClick={() =>
-                            void deleteFamily(family.id, family.profile?.displayName ?? "(sans profil)", family.email)
+                            void deleteFamily(family.id, family.profile?.displayName ?? "(sans profil)", family.email, Boolean(family.hasResourceProfile))
                           }
                           className="text-rose-400 hover:bg-rose-900/30 hover:text-rose-300"
                         >
-                          Supprimer definitivement
+                          {family.hasResourceProfile ? "Retirer le profil Famille" : "Supprimer definitivement"}
                         </Button>
                       </div>
                     </Card>
@@ -1065,6 +1072,7 @@ export default function AdminPage() {
                       </label>
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="text-xs text-slate-500">Rôle:</span>
+                        {resource.user.hasFamilyProfile ? <span className="text-xs text-cyan-200">Famille + Allié</span> : (
                         <select
                           className={SELECT_CLASS}
                           value={resource.user.role ?? "RESOURCE"}
@@ -1075,6 +1083,7 @@ export default function AdminPage() {
                           <option value="RESOURCE">Allié</option>
                           <option value="ADMIN">Administrateur</option>
                         </select>
+                        )}
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="text-xs text-slate-500">Antécédents:</span>
@@ -1131,10 +1140,10 @@ export default function AdminPage() {
                         <Button
                           variant="secondary"
                           disabled={busyId === resource.id}
-                          onClick={() => void deleteResource(resource.id, resource.displayName)}
+                          onClick={() => void deleteResource(resource.id, resource.displayName, Boolean(resource.user.hasFamilyProfile))}
                           className="text-rose-400 hover:text-rose-300 hover:bg-rose-900/30"
                         >
-                          Supprimer (effacer de la base)
+                          {resource.user.hasFamilyProfile ? "Retirer le profil Allié" : "Supprimer (effacer de la base)"}
                         </Button>
                       </div>
                     </Card>

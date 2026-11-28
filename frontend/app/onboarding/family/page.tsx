@@ -7,7 +7,7 @@ import { Button } from "../../../components/ui/button";
 import { Card } from "../../../components/ui/card";
 import { Input } from "../../../components/ui/input";
 import { PasswordStrength } from "../../../components/ui/password-strength";
-import { apiPost } from "../../../lib/api";
+import { ApiError, apiPost } from "../../../lib/api";
 import { useAuth } from "../../../lib/auth-context";
 import { useFamilyReadiness } from "../../../lib/family-readiness";
 
@@ -18,7 +18,7 @@ type RegisterResponse = {
 };
 
 export default function FamilyOnboardingPage() {
-  const { accessToken, setTokens } = useAuth();
+  const { accessToken, isAuthLoading, setTokens } = useAuth();
   const { isOpen } = useFamilyReadiness();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -32,6 +32,18 @@ export default function FamilyOnboardingPage() {
   const [loadingRegister, setLoadingRegister] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  const [existingAccount, setExistingAccount] = useState(false);
+  const [existingPassword, setExistingPassword] = useState("");
+
+  const familyBody = { role: "FAMILY", displayName, postalCode, city, region,
+    bio: bio || undefined, tags: toTags(tags) };
+
+  const attachFamily = async (token: string) => {
+    const response = await apiPost<RegisterResponse>("/auth/roles", { token, body: familyBody });
+    setTokens(response.accessToken, response.refreshToken ?? null);
+    setExistingAccount(false);
+    setSuccess("Votre espace Famille a été ajouté à votre compte FAB.");
+  };
 
   const onRegister = async (event: FormEvent) => {
     event.preventDefault();
@@ -46,17 +58,15 @@ export default function FamilyOnboardingPage() {
     setLoadingRegister(true);
 
     try {
+      if (accessToken) {
+        await attachFamily(accessToken);
+        return;
+      }
       const response = await apiPost<RegisterResponse>("/auth/register", {
         body: {
           email,
           password,
-          role: "FAMILY",
-          displayName,
-          postalCode,
-          city,
-          region,
-          bio: bio || undefined,
-          tags: toTags(tags),
+          ...familyBody,
         },
       });
       setTokens(response.accessToken, response.refreshToken ?? null);
@@ -66,11 +76,38 @@ export default function FamilyOnboardingPage() {
           : "Votre compte préparatoire est créé. Un courriel de confirmation vous a été envoyé. Vous pouvez maintenant compléter votre profil et consulter un aperçu des alliés. Aucun paiement n'est possible pour le moment."
       );
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Erreur inconnue");
+      if (e instanceof ApiError && e.statusCode === 409 && !accessToken) {
+        setExistingAccount(true);
+        setError("Ce courriel possède déjà un compte FAB. Connectez-vous ci-dessous pour y ajouter votre espace Famille; les données du formulaire sont conservées.");
+      } else {
+        setError(e instanceof Error ? e.message : "Erreur inconnue");
+      }
     } finally {
       setLoadingRegister(false);
     }
   };
+
+  const connectExisting = async (event: FormEvent) => {
+    event.preventDefault();
+    setLoadingRegister(true);
+    setError(null);
+    try {
+      const login = await apiPost<RegisterResponse>("/auth/login", { body: { email, password: existingPassword } });
+      if (login.user.email.toLowerCase() !== email.trim().toLowerCase()) {
+        throw new Error("Connectez-vous avec l'adresse indiquée dans le formulaire.");
+      }
+      await attachFamily(login.accessToken);
+      setExistingPassword("");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Connexion impossible.");
+    } finally {
+      setLoadingRegister(false);
+    }
+  };
+
+  if (isAuthLoading) {
+    return <main className="mx-auto max-w-3xl px-4 py-12"><Alert tone="info">Vérification de votre compte…</Alert></main>;
+  }
 
   return (
     <main className="relative isolate overflow-hidden px-4 pb-16 pt-8 sm:px-6 lg:px-8">
@@ -87,7 +124,7 @@ export default function FamilyOnboardingPage() {
 
       <div className="mx-auto max-w-3xl space-y-4">
         <section className="rounded-[24px] border border-white/20 bg-gradient-to-r from-[#22184f]/85 via-[#261d57]/78 to-[#2e2462]/74 p-6 text-white shadow-[0_20px_52px_-38px_rgba(8,6,26,0.95)]">
-          <h1 className="text-2xl font-semibold sm:text-3xl">Inscription famille</h1>
+          <h1 className="text-2xl font-semibold sm:text-3xl">{accessToken ? "Ajouter un espace Famille" : "Inscription famille"}</h1>
           <p className="mt-2 text-sm text-[#ebe6ff] sm:text-base">
             {isOpen
               ? "Créez votre espace puis choisissez votre abonnement pour contacter les alliés."
@@ -127,7 +164,7 @@ export default function FamilyOnboardingPage() {
               </span>
             </label>
 
-            <Input
+            {!accessToken ? <><Input
               placeholder="Courriel"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
@@ -145,6 +182,7 @@ export default function FamilyOnboardingPage() {
               className="!border-[#4f476f] !bg-[#0f0b24] !text-white placeholder:!text-[#8b84ad] focus:!border-[#6f8fe2] focus:!ring-[#6f8fe2]/35"
             />
             <PasswordStrength password={password} />
+            </> : <p className="text-sm text-slate-300">Cet espace sera associé à votre compte FAB connecté.</p>}
             <Input
               placeholder="Nom affiché"
               value={displayName}
@@ -190,10 +228,21 @@ export default function FamilyOnboardingPage() {
               disabled={loadingRegister || !acceptPolicy}
               className="!rounded-xl !bg-[#3567b7] !font-semibold hover:!bg-[#2f5da6]"
             >
-              {loadingRegister ? "Création…" : "Créer mon compte famille"}
+              {loadingRegister ? "Envoi…" : accessToken ? "Ajouter mon espace Famille" : "Créer mon compte famille"}
             </Button>
           </form>
         </Card>
+
+        {existingAccount && !success ? (
+          <Card className="space-y-3 border-[#4e4771] bg-[#171134]/75">
+            <h2 className="text-lg font-semibold text-white">Ajouter cet espace à votre compte existant</h2>
+            <form onSubmit={connectExisting} className="grid gap-3">
+              <p className="text-sm text-slate-300">Compte : {email}</p>
+              <Input type="password" value={existingPassword} onChange={(event) => setExistingPassword(event.target.value)} placeholder="Mot de passe actuel" required />
+              <Button type="submit" disabled={loadingRegister}>{loadingRegister ? "Connexion…" : "Se connecter et ajouter l’espace Famille"}</Button>
+            </form>
+          </Card>
+        ) : null}
 
         <Card className="space-y-2 border-[#4e4771] bg-[#171134]/75 backdrop-blur-sm">
           <p className="text-sm text-slate-300">

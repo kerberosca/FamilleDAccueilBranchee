@@ -1,5 +1,5 @@
 # Backend API - production
-ARG NODE_BASE_IMAGE=node:20-bullseye-slim
+ARG NODE_BASE_IMAGE=node:22.23.4-bookworm-slim
 FROM ${NODE_BASE_IMAGE} AS builder
 
 WORKDIR /app
@@ -11,6 +11,7 @@ RUN npm ci --legacy-peer-deps
 COPY . .
 RUN npx prisma generate
 RUN npm run build
+RUN npm prune --omit=dev --legacy-peer-deps
 
 FROM ${NODE_BASE_IMAGE}
 WORKDIR /app
@@ -26,4 +27,4 @@ COPY --from=builder /app/prisma ./prisma
 COPY --from=builder /app/node_modules/.prisma ./node_modules/.prisma
 
 EXPOSE 3000
-CMD ["npm", "run", "start"]
+CMD ["node", "dist/src/main.js"]

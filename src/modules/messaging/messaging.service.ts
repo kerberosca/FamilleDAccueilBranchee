@@ -45,7 +45,8 @@ const conversationDetailSelect = {
       id: true,
       content: true,
       createdAt: true,
-      senderUserId: true
+      senderUserId: true,
+      senderRole: true
     },
     orderBy: { createdAt: "asc" }
   }
@@ -86,11 +87,15 @@ export class MessagingService {
         publishStatus: true,
         verificationStatus: true,
         onboardingState: true,
-        isInternalTest: true
+        isInternalTest: true,
+        userId: true
       }
     });
     if (!resource) {
       throw new NotFoundException("Allié introuvable.");
+    }
+    if (resource.userId === currentUser.sub) {
+      throw new ForbiddenException("Vous ne pouvez pas contacter votre propre profil allié.");
     }
     if (
       resource.publishStatus !== ResourcePublishStatus.PUBLISHED ||
@@ -121,6 +126,7 @@ export class MessagingService {
       data: {
         conversationId: conversation.id,
         senderUserId: currentUser.sub,
+        senderRole: Role.FAMILY,
         content: dto.initialMessage
       },
       select: { id: true }
@@ -155,6 +161,7 @@ export class MessagingService {
       data: {
         conversationId: conversation.id,
         senderUserId: currentUser.sub,
+        senderRole: currentUser.role,
         content: dto.content
       },
       select: { id: true }
@@ -184,12 +191,13 @@ export class MessagingService {
   private async assertCurrentMessagingUser(currentUser: JwtPayload) {
     const user = await this.prisma.user.findUnique({
       where: { id: currentUser.sub },
-      select: { role: true, status: true }
+      select: { role: true, status: true, familyProfile: { select: { id: true } }, resourceProfile: { select: { id: true } } }
     });
     if (!user || user.status !== UserStatus.ACTIVE) {
       throw new ForbiddenException("Votre compte est désactivé.");
     }
-    if (user.role !== currentUser.role) {
+    if (user.role !== currentUser.role && !(user.familyProfile && user.resourceProfile &&
+      (currentUser.role === Role.FAMILY || currentUser.role === Role.RESOURCE))) {
       throw new ForbiddenException("Votre session ne correspond plus à votre compte.");
     }
   }
@@ -229,7 +237,7 @@ export class MessagingService {
         id: message.id,
         content: message.content,
         createdAt: message.createdAt,
-        senderRole: this.resolveSenderRole(message.senderUserId, conversation)
+        senderRole: message.senderRole ?? this.resolveSenderRole(message.senderUserId, conversation)
       }))
     };
   }

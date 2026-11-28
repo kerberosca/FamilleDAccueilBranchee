@@ -22,7 +22,7 @@ export class UsersController {
 
   @Get("me")
   async me(@CurrentUser() user: JwtPayload) {
-    return this.usersService.getById(user.sub);
+    return this.usersService.getById(user.sub, user.role);
   }
 
   @Roles(Role.ADMIN)

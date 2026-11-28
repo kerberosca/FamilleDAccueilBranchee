@@ -201,23 +201,34 @@ export class ProfilesService {
   async deleteResourceByAdmin(resourceId: string, actorUserId: string) {
     const profile = await this.prisma.resourceProfile.findUnique({
       where: { id: resourceId },
-      include: { user: true }
+      include: { user: { include: { familyProfile: true } } }
     });
     if (!profile) {
       throw new NotFoundException("Profil allié introuvable.");
     }
-    if (profile.user.role !== Role.RESOURCE) {
+    if (profile.user.role !== Role.RESOURCE && !profile.user.familyProfile) {
       throw new BadRequestException("Seul un compte allié (RESOURCE) peut être supprimé via cet endpoint.");
     }
     const userId = profile.userId;
     const displayName = profile.displayName;
-    await this.usersService.logAdminAction(actorUserId, "RESOURCE_DELETED", "USER", userId, {
+    await this.usersService.logAdminAction(actorUserId,
+      profile.user.familyProfile ? "RESOURCE_PROFILE_DELETED" : "RESOURCE_DELETED",
+      profile.user.familyProfile ? "RESOURCE_PROFILE" : "USER",
+      profile.user.familyProfile ? resourceId : userId, {
       resourceId,
       displayName,
-      email: profile.user.email
+      email: profile.user.email,
+      remainingRole: profile.user.familyProfile ? Role.FAMILY : null
     });
     await this.resourceDocumentsService.deleteFilesForResourceProfile(resourceId);
-    await this.prisma.user.delete({ where: { id: userId } });
+    if (profile.user.familyProfile) {
+      await this.prisma.$transaction([
+        this.prisma.resourceProfile.delete({ where: { id: resourceId } }),
+        this.prisma.user.update({ where: { id: userId }, data: { role: Role.FAMILY } })
+      ]);
+    } else {
+      await this.prisma.user.delete({ where: { id: userId } });
+    }
     return { success: true };
   }
 
@@ -521,6 +532,7 @@ export class ProfilesService {
               emailVerifiedAt: true,
               status: true,
               role: true,
+              familyProfile: { select: { id: true } },
               createdAt: true,
               updatedAt: true
             }
@@ -569,6 +581,7 @@ export class ProfilesService {
           email: resource.user.email,
           status: resource.user.status,
           role: resource.user.role,
+          hasFamilyProfile: Boolean(resource.user.familyProfile),
           createdAt: resource.user.createdAt,
           updatedAt: resource.user.updatedAt,
           emailVerified: Boolean(resource.user.emailVerifiedAt)

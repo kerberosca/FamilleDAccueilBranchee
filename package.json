@@ -16,7 +16,7 @@
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev",
     "prisma:seed": "prisma db seed",
-    "prisma:seed-demo": "ts-node prisma/seed-demo.ts"
+    "prisma:seed-demo": "node dist/prisma/seed-demo.js"
   },
   "dependencies": {
     "@nestjs/common": "^11.1.0",
@@ -36,6 +36,7 @@
     "joi": "^17.13.3",
     "passport": "^0.7.0",
     "passport-jwt": "^4.0.1",
+    "prisma": "^5.22.0",
     "reflect-metadata": "^0.2.2",
     "resend": "^6.9.2",
     "rxjs": "^7.8.1",
@@ -53,14 +54,16 @@
     "@types/passport-jwt": "^4.0.1",
     "@types/supertest": "^6.0.3",
     "jest": "^29.7.0",
-    "prisma": "^5.22.0",
     "supertest": "^7.0.0",
     "ts-jest": "^29.2.5",
     "ts-node": "^10.9.2",
     "typescript": "^5.6.3"
   },
   "overrides": {
-    "multer": "2.3.0"
+    "multer": "2.5.0",
+    "@nestjs/swagger": {
+      "js-yaml": "5.5.0"
+    }
   },
   "prisma": {
     "seed": "ts-node prisma/seed.ts"
