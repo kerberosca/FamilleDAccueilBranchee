@@ -16,6 +16,7 @@ const outfit = Outfit({
 const isDemo = process.env.NEXT_PUBLIC_DEMO_MODE === "true";
 
 export const metadata: Metadata = {
+  icons: { icon: "/images/logo.png" },
   title: isDemo ? "Démo familles — FAB" : "FAB — Famille d'accueil branchée",
   description:
     isDemo
