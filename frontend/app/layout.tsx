@@ -14,6 +14,7 @@ const outfit = Outfit({
 });
 
 export const metadata: Metadata = {
+  icons: { icon: "/images/logo.png" },
   title: "FAB — Famille d'accueil branchée",
   description:
     "Là où les familles d'accueil trouvent leur soutien. Trouvez des alliés: gardien compétent, entretien ménage ou tutorat près de chez vous. Une initiative Forméduc.",
