@@ -23,7 +23,7 @@ function NavLink({
   onClick?: (e: React.MouseEvent) => void;
 }) {
   const pathname = usePathname();
-  const active = pathname === href || (href !== "/" && pathname.startsWith(href));
+  const active = pathname === href || (href !== "/" && pathname.startsWith(`${href}/`));
   return (
     <Link
       href={href}

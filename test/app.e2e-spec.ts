@@ -2830,6 +2830,44 @@ describe("Smoke e2e", () => {
       expect(await prisma.conversation.count({ where: { resourceId: hiddenResourceId } })).toBe(0);
     });
 
+    it("refuse un allie de test interne meme publie sans creer de conversation ni message", async () => {
+      const internalUser = await prisma.user.create({
+        data: {
+          email: "internal-resource@messaging.test",
+          passwordHash: "hash",
+          role: Role.RESOURCE,
+          status: UserStatus.ACTIVE,
+          emailVerifiedAt: new Date(),
+          resourceProfile: {
+            create: {
+              displayName: "Allie de test interne",
+              postalCode: "H2X1Y4",
+              city: "Montreal",
+              region: "QC",
+              skillsTags: [],
+              isInternalTest: true,
+              verificationStatus: ResourceVerificationStatus.VERIFIED,
+              publishStatus: ResourcePublishStatus.PUBLISHED,
+              onboardingState: ResourceOnboardingState.PUBLISHED
+            }
+          }
+        },
+        include: { resourceProfile: true }
+      });
+      const internalId = internalUser.resourceProfile!.id;
+      const messagesBefore = await prisma.message.count();
+      const response = await request(app.getHttpServer())
+        .post("/api/v1/messaging/conversations")
+        .set("Authorization", `Bearer ${familyToken}`)
+        .send({ resourceProfileId: internalId, initialMessage: "Tentative vers un profil interne" })
+        .expect(404);
+
+      expect(response.body.message).toBe("Allié introuvable.");
+      expect(JSON.stringify(response.body)).not.toContain(internalId);
+      expect(await prisma.conversation.count({ where: { resourceId: internalId } })).toBe(0);
+      expect(await prisma.message.count()).toBe(messagesBefore);
+    });
+
     it("refuse tous les acces anonymes a la messagerie", async () => {
       await request(app.getHttpServer()).get("/api/v1/messaging/conversations").expect(401);
       await request(app.getHttpServer())

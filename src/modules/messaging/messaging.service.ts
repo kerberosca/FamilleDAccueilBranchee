@@ -85,6 +85,7 @@ export class MessagingService {
         publishStatus: true,
         verificationStatus: true,
         onboardingState: true,
+        isInternalTest: true,
         userId: true
       }
     });
@@ -98,7 +99,8 @@ export class MessagingService {
       resource.publishStatus !== ResourcePublishStatus.PUBLISHED ||
       resource.verificationStatus !== ResourceVerificationStatus.VERIFIED ||
       (resource.onboardingState !== ResourceOnboardingState.VERIFIED &&
-        resource.onboardingState !== ResourceOnboardingState.PUBLISHED)
+        resource.onboardingState !== ResourceOnboardingState.PUBLISHED) ||
+      resource.isInternalTest
     ) {
       throw new NotFoundException("Allié introuvable.");
     }
