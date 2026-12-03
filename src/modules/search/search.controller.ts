@@ -1,5 +1,6 @@
-import { Controller, Get, Query, UseGuards } from "@nestjs/common";
+import { Controller, Get, Header, Query, Res, UseGuards } from "@nestjs/common";
 import { ApiTags } from "@nestjs/swagger";
+import { Response } from "express";
 import { CurrentUser } from "../../common/decorators/current-user.decorator";
 import { Public } from "../../common/decorators/public.decorator";
 import { OptionalJwtAuthGuard } from "../../common/guards/optional-jwt-auth.guard";
@@ -15,7 +16,13 @@ export class SearchController {
   @Public()
   @UseGuards(OptionalJwtAuthGuard)
   @Get("resources")
-  async searchResources(@Query() query: SearchResourcesDto, @CurrentUser() user?: JwtPayload) {
+  @Header("Cache-Control", "private, no-store")
+  async searchResources(
+    @Query() query: SearchResourcesDto,
+    @Res({ passthrough: true }) response: Response,
+    @CurrentUser() user?: JwtPayload
+  ) {
+    response.vary("Authorization");
     return this.searchService.searchResources(query, user);
   }
 }

@@ -1,14 +1,15 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { usePathname } from "next/navigation";
 import { API_BASE } from "./api";
 import { AUTH_TOKENS_EVENT } from "./auth-constants";
 import { apiPost } from "./api";
+import { invalidateAuthSession } from "./auth-session";
 
 const ACCESS_STORAGE_KEY_DEV = "fab.dev.access_token";
 const IS_DEV_STORAGE = process.env.NODE_ENV !== "production";
-const REFRESH_ON_LOAD_PATHS = ["/admin", "/me", "/messages", "/login", "/onboarding"];
+const REFRESH_ON_LOAD_PATHS = ["/admin", "/me", "/messages", "/login", "/onboarding", "/search", "/resource", "/billing"];
 
 type AuthContextValue = {
   accessToken: string | null;
@@ -25,9 +26,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const [accessToken, setAccessTokenState] = useState<string | null>(null);
   const [isAuthLoading, setIsAuthLoading] = useState(true);
+  const sessionVersion = useRef(0);
+  const explicitlySignedOut = useRef(false);
 
   const setAccessToken = useCallback((token: string | null) => {
+    invalidateAuthSession();
+    sessionVersion.current += 1;
+    explicitlySignedOut.current = !token;
     setAccessTokenState(token);
+    setIsAuthLoading(false);
     if (IS_DEV_STORAGE) {
       if (token) window.localStorage.setItem(ACCESS_STORAGE_KEY_DEV, token);
       else window.localStorage.removeItem(ACCESS_STORAGE_KEY_DEV);
@@ -42,11 +49,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   );
 
   const clearSession = useCallback(() => {
+    invalidateAuthSession();
+    sessionVersion.current += 1;
     setAccessTokenState(null);
     if (IS_DEV_STORAGE) window.localStorage.removeItem(ACCESS_STORAGE_KEY_DEV);
   }, []);
 
   const logout = useCallback(async () => {
+    explicitlySignedOut.current = true;
+    clearSession();
+    setIsAuthLoading(false);
     if (accessToken) {
       try {
         await apiPost<{ success: boolean }>("/auth/logout", { token: accessToken });
@@ -54,10 +66,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         // Logout must still clear local session even if API call fails.
       }
     }
-    clearSession();
   }, [accessToken, clearSession]);
 
-  // Au chargement : dev = lecture access depuis localStorage ; sinon refresh seulement sur les pages protégées.
+  // Restaurer aussi les pages publiques dont le contenu dépend de l'abonnement.
   useEffect(() => {
     if (typeof window === "undefined") {
       setIsAuthLoading(false);
@@ -78,44 +89,51 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       return;
     }
 
-    if (!shouldRefreshOnLoad(pathname)) {
+    if (explicitlySignedOut.current || !shouldRefreshOnLoad(pathname)) {
       setIsAuthLoading(false);
       return;
     }
 
     setIsAuthLoading(true);
-    void tryRefreshOnLoad();
-  }, [accessToken, pathname]);
-
-  async function tryRefreshOnLoad() {
-    try {
-      const res = await fetch(`${API_BASE}/auth/refresh`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: "include",
-        body: JSON.stringify({})
-      });
-      if (!res.ok) {
-        clearSession();
-        return;
+    const controller = new AbortController();
+    const version = sessionVersion.current;
+    const isCurrent = () => !controller.signal.aborted && version === sessionVersion.current;
+    const restore = async () => {
+      try {
+        const res = await fetch(`${API_BASE}/auth/refresh`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "include",
+          body: JSON.stringify({}),
+          signal: controller.signal
+        });
+        if (!isCurrent()) return;
+        if (!res.ok) {
+          clearSession();
+          return;
+        }
+        const data = (await res.json()) as { accessToken: string };
+        if (!isCurrent()) return;
+        setAccessTokenState(data.accessToken);
+        if (IS_DEV_STORAGE && data.accessToken) {
+          window.localStorage.setItem(ACCESS_STORAGE_KEY_DEV, data.accessToken);
+        }
+      } catch {
+        if (isCurrent()) clearSession();
+      } finally {
+        if (!controller.signal.aborted) setIsAuthLoading(false);
       }
-      const data = (await res.json()) as { accessToken: string };
-      setAccessTokenState(data.accessToken);
-      if (IS_DEV_STORAGE && data.accessToken) {
-        window.localStorage.setItem(ACCESS_STORAGE_KEY_DEV, data.accessToken);
-      }
-    } catch {
-      clearSession();
-    } finally {
-      setIsAuthLoading(false);
-    }
-  }
+    };
+    void restore();
+    return () => controller.abort();
+  }, [accessToken, pathname, clearSession]);
 
   // Écoute des tokens renouvelés par l'API (refresh automatique sur 401)
   useEffect(() => {
     const handler = (e: Event) => {
       const detail = (e as CustomEvent<{ accessToken: string }>).detail;
-      if (detail?.accessToken != null) {
+      if (!explicitlySignedOut.current && detail?.accessToken != null) {
+        sessionVersion.current += 1;
         setAccessTokenState(detail.accessToken);
         if (IS_DEV_STORAGE) {
           window.localStorage.setItem(ACCESS_STORAGE_KEY_DEV, detail.accessToken);

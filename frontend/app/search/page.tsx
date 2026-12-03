@@ -1,6 +1,7 @@
 "use client";
 
 import Image from "next/image";
+import Link from "next/link";
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { ResourceCard } from "../../components/resource-card";
 import { Alert } from "../../components/ui/alert";
@@ -10,6 +11,12 @@ import { Input } from "../../components/ui/input";
 import { apiGet } from "../../lib/api";
 import { useAuth } from "../../lib/auth-context";
 import { useFamilyReadiness } from "../../lib/family-readiness";
+import { getRoleFromAccessToken } from "../../lib/jwt-role";
+import { saveSearchReturn } from "../../lib/search-return";
+
+type HomeNanny =
+  | { state: "LOCKED" }
+  | { state: "AVAILABLE"; contactEmail?: string; contactPhone?: string };
 
 type SearchResponse = {
   totalFound?: number;
@@ -19,6 +26,7 @@ type SearchResponse = {
   page?: number;
   pageSize?: number;
   limitedPreview?: boolean;
+  homeNanny?: HomeNanny | null;
   results: Array<{
     id: string;
     displayName: string;
@@ -48,17 +56,28 @@ const FSA_REGEX = /^[A-Z][0-9][A-Z]$/;
 const FULL_POSTAL_REGEX = /^[A-Z][0-9][A-Z][0-9][A-Z][0-9]$/;
 
 export default function SearchPage() {
-  const { accessToken } = useAuth();
+  const { accessToken, isAuthLoading } = useAuth();
   const { isOpen: isFamilyBillingOpen } = useFamilyReadiness();
   const initialized = useRef(false);
   const queryRef = useRef<SearchQuery>(DEFAULT_QUERY);
+  const requestIdRef = useRef(0);
+  const authRef = useRef({ accessToken, isAuthLoading });
+  authRef.current = { accessToken, isAuthLoading };
   const [formPostalCode, setFormPostalCode] = useState(DEFAULT_QUERY.postalCode);
   const [formTags, setFormTags] = useState("");
   const [formDeliveryMode, setFormDeliveryMode] = useState<"IN_PERSON" | "REMOTE">("IN_PERSON");
   const [query, setQuery] = useState<SearchQuery>(DEFAULT_QUERY);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [data, setData] = useState<SearchResponse | null>(null);
+  const [searchState, setSearchState] = useState<{
+    token: string | null;
+    loading: boolean;
+    error: string | null;
+    data: SearchResponse | null;
+  }>({ token: null, loading: true, error: null, data: null });
+  const isCurrentSession = !isAuthLoading && searchState.token === accessToken;
+  const loading = isAuthLoading || !isCurrentSession || searchState.loading;
+  const error = isCurrentSession ? searchState.error : null;
+  const data = isCurrentSession ? searchState.data : null;
+  const userRole = getRoleFromAccessToken(accessToken);
   const normalizedPostalCode = normalizePostalCode(formPostalCode);
   const isFsa = FSA_REGEX.test(normalizedPostalCode);
   const isFullPostal = FULL_POSTAL_REGEX.test(normalizedPostalCode);
@@ -66,63 +85,58 @@ export default function SearchPage() {
 
   const runSearch = useCallback(
     async (nextQuery: SearchQuery, options: { pushHistory: boolean; syncForm: boolean }) => {
-      setLoading(true);
-      setError(null);
+      if (isAuthLoading) return;
+      const requestId = ++requestIdRef.current;
+      const isCurrentRequest = () =>
+        requestId === requestIdRef.current &&
+        authRef.current.accessToken === accessToken &&
+        !authRef.current.isAuthLoading;
+      setSearchState({ token: accessToken, loading: true, error: null, data: null });
+      queryRef.current = nextQuery;
+      setQuery(nextQuery);
       if (options.syncForm) {
         setFormPostalCode(nextQuery.postalCode);
         setFormTags(nextQuery.tags);
         setFormDeliveryMode(nextQuery.deliveryMode);
       }
       try {
-        const params = new URLSearchParams({
-          postalCode: nextQuery.postalCode,
-          page: String(nextQuery.page),
-          deliveryMode: nextQuery.deliveryMode,
+        const params = serializeQuery(nextQuery);
+        const result = await apiGet<SearchResponse>(`/search/resources?${params.toString()}`, {
+          token: accessToken,
+          cache: "no-store",
         });
-        if (nextQuery.tags.trim()) {
-          params.set("tags", nextQuery.tags.trim());
-        }
-        const result = await apiGet<SearchResponse>(`/search/resources?${params.toString()}`, { token: accessToken });
-        setData(result);
-        setQuery(nextQuery);
-        queryRef.current = nextQuery;
+        if (!isCurrentRequest()) return;
+        setSearchState({ token: accessToken, loading: false, error: null, data: result });
 
         if (options.pushHistory) {
           const nextUrl = `/search?${params.toString()}`;
           window.history.pushState({}, "", nextUrl);
         }
       } catch (e) {
-        setError(
-          e instanceof Error && e.message !== "Failed to fetch"
-            ? e.message
-            : "La recherche est temporairement indisponible. Réessayez dans quelques instants."
-        );
-      } finally {
-        setLoading(false);
+        if (!isCurrentRequest()) return;
+        setSearchState({
+          token: accessToken,
+          loading: false,
+          data: null,
+          error:
+            e instanceof Error && e.message !== "Failed to fetch"
+              ? e.message
+              : "La recherche est temporairement indisponible. Réessayez dans quelques instants.",
+        });
       }
     },
-    [accessToken]
+    [accessToken, isAuthLoading]
   );
 
   useEffect(() => {
-    const runFromUrl = () => {
-      const q = parseQuery(window.location.search);
-      const same =
-        queryRef.current.postalCode === q.postalCode &&
-        queryRef.current.tags === q.tags &&
-        queryRef.current.deliveryMode === q.deliveryMode &&
-        queryRef.current.page === q.page;
-      if (!same) {
-        void runSearch(q, { pushHistory: false, syncForm: true });
-      }
+    if (isAuthLoading) return;
+    const nextQuery = initialized.current ? queryRef.current : parseQuery(window.location.search);
+    initialized.current = true;
+    void runSearch(nextQuery, { pushHistory: false, syncForm: true });
+    return () => {
+      requestIdRef.current += 1;
     };
-    if (!initialized.current) {
-      initialized.current = true;
-      runFromUrl();
-    }
-    const t = setTimeout(runFromUrl, 250);
-    return () => clearTimeout(t);
-  }, [runSearch]);
+  }, [isAuthLoading, runSearch]);
 
   useEffect(() => {
     const onPopState = () => {
@@ -133,20 +147,17 @@ export default function SearchPage() {
     return () => window.removeEventListener("popstate", onPopState);
   }, [runSearch]);
 
-  useEffect(() => {
-    if (!initialized.current) {
-      return;
-    }
-    void runSearch(queryRef.current, { pushHistory: false, syncForm: false });
-  }, [accessToken, runSearch]);
-
   const onSubmit = async (event: FormEvent) => {
     event.preventDefault();
     const nextPostalCode = normalizePostalCode(formPostalCode);
     if (!isValidPostalInput(nextPostalCode)) {
-      setError(
-        "Code postal invalide. Utilisez 3 caractères (FSA, ex. H2X) ou 6 caractères (ex. H2X1Y4)."
-      );
+      requestIdRef.current += 1;
+      setSearchState({
+        token: accessToken,
+        loading: false,
+        data: null,
+        error: "Code postal invalide. Utilisez 3 caractères (FSA, ex. H2X) ou 6 caractères (ex. H2X1Y4).",
+      });
       return;
     }
     await runSearch(
@@ -167,8 +178,15 @@ export default function SearchPage() {
   const isPreview = Boolean(data?.limitedPreview);
   const canGoPrevious = !isPreview && currentPage > 1 && !loading;
   const canGoNext = !isPreview && currentPage < totalPages && !loading;
-  const showEmptyState = !loading && Boolean(data) && (data?.results?.length ?? 0) === 0;
+  const showEmptyState = !loading && !error && Boolean(data) && (data?.results?.length ?? 0) === 0;
+  const homeNanny =
+    showEmptyState &&
+    (data?.totalFound ?? data?.meta?.total) === 0 &&
+    (!accessToken || userRole === "FAMILY")
+      ? data?.homeNanny
+      : null;
   const skeletonCount = Math.max(1, Math.min(3, pageSize));
+  const rememberSearch = () => saveSearchReturn(`/search?${serializeQuery(query).toString()}`);
 
   const onNextPage = async () => {
     await runSearch(
@@ -218,7 +236,7 @@ export default function SearchPage() {
             <div className="max-w-xl text-white">
               <h1 className="text-3xl font-semibold leading-tight sm:text-4xl">Recherche d&apos;alliés</h1>
               <p className="mt-3 text-sm text-[#ece7ff] sm:text-base">
-                Trouvez une ressource près de chez vous ou un service de tutorat offert à distance partout au Québec.
+                Trouvez un allié près de chez vous ou un service de tutorat offert à distance partout au Québec.
               </p>
             </div>
 
@@ -298,7 +316,7 @@ export default function SearchPage() {
           </Card>
         ) : null}
 
-        {isPreview ? (
+        {isPreview && total > 0 ? (
           <Alert tone="info">
             {isFamilyBillingOpen
               ? "Mode aperçu actif : seuls quelques alliés sont visibles. Passez à un abonnement actif pour la pagination complète et les coordonnées."
@@ -321,10 +339,71 @@ export default function SearchPage() {
           </section>
         ) : null}
 
-        {showEmptyState ? (
+        {homeNanny ? (
+          <Card className="space-y-4 border-[#d7d2ea] bg-white/95 text-[#2a2349] shadow-[0_16px_36px_-30px_rgba(21,16,49,0.95)]">
+            <div className="space-y-2">
+              <h2 className="text-lg font-semibold">Un accompagnement avec Home Nanny</h2>
+              <p className="text-sm leading-6">
+                Aucun allié ne correspond à votre recherche. Home Nanny peut vous accompagner pour trouver une
+                personne adaptée aux besoins de votre famille.
+              </p>
+              <p className="text-sm leading-6">
+                L&apos;abonnement FAB donne accès aux coordonnées de Home Nanny. Ses services de recrutement sont
+                facturés séparément par Home Nanny.
+              </p>
+            </div>
+            {homeNanny.state === "AVAILABLE" ? (
+              <div className="flex flex-col items-start gap-3 text-sm font-medium">
+                <p>Communiquez directement avec Home Nanny pour discuter de vos besoins.</p>
+                {homeNanny.contactEmail ? (
+                  <a className="break-all text-[#3d5fa8] underline" href={`mailto:${homeNanny.contactEmail}`}>
+                    {homeNanny.contactEmail}
+                  </a>
+                ) : null}
+                {homeNanny.contactPhone ? (
+                  <a className="text-[#3d5fa8] underline" href={`tel:${homeNanny.contactPhone.replace(/[^+\d]/g, "")}`}>
+                    {homeNanny.contactPhone}
+                  </a>
+                ) : null}
+              </div>
+            ) : (
+              <div className="space-y-3 text-sm">
+                <p>
+                  {isFamilyBillingOpen
+                    ? "Les coordonnées sont accessibles avec un abonnement famille actif, renouvelé chaque mois et annulable depuis votre profil."
+                    : "L’accès aux coordonnées sera disponible à l’ouverture des abonnements famille. Aucun paiement n’est possible pour le moment."}
+                </p>
+                {!accessToken ? (
+                  <div className="flex flex-wrap gap-3">
+                    <Link
+                      href="/onboarding/family"
+                      onClick={rememberSearch}
+                      className="inline-flex rounded-xl bg-[#3469b9] px-4 py-2 font-semibold text-white hover:bg-[#2d5ea8]"
+                    >
+                      Créer mon compte famille
+                    </Link>
+                    <Link href="/login?next=%2Fme" onClick={rememberSearch} className="inline-flex items-center text-[#3d5fa8] underline">
+                      Me connecter
+                    </Link>
+                  </div>
+                ) : isFamilyBillingOpen ? (
+                  <Link
+                    href="/me"
+                    onClick={rememberSearch}
+                    className="inline-flex rounded-xl bg-[#3469b9] px-4 py-2 font-semibold text-white hover:bg-[#2d5ea8]"
+                  >
+                    Voir l’abonnement famille
+                  </Link>
+                ) : null}
+              </div>
+            )}
+          </Card>
+        ) : showEmptyState ? (
           <Card className="border-[#d7d2ea] bg-white/95 text-[#2a2349] shadow-[0_16px_36px_-30px_rgba(21,16,49,0.95)]">
             <p className="text-sm">
-              Aucun résultat pour ce filtre. Essayez un autre code postal ou d&apos;autres étiquettes.
+              {total > 0
+                ? "Aucun résultat sur cette page. Revenez à la page précédente."
+                : "Aucun résultat pour ce filtre. Essayez un autre code postal ou d’autres étiquettes."}
             </p>
           </Card>
         ) : null}
@@ -347,6 +426,16 @@ function parseQuery(search: string): SearchQuery {
   const rawPage = Number(params.get("page") || String(DEFAULT_QUERY.page));
   const page = Number.isFinite(rawPage) && rawPage > 0 ? Math.floor(rawPage) : 1;
   return { postalCode, tags, deliveryMode, page };
+}
+
+function serializeQuery(query: SearchQuery): URLSearchParams {
+  const params = new URLSearchParams({
+    postalCode: query.postalCode,
+    page: String(query.page),
+    deliveryMode: query.deliveryMode,
+  });
+  if (query.tags.trim()) params.set("tags", query.tags.trim());
+  return params;
 }
 
 function normalizePostalCode(value: string): string {

@@ -60,6 +60,11 @@ Avant de publier les liens d'infolettre ou le code QR du congrès, terminer les 
 
 ## Déploiement
 
+Pour le parcours famille et Home Nanny, consulter `docs/FAMILLES-HOME-NANNY.md`. Garder
+`HOME_NANNY_ENABLED=false` tant que les coordonnées officielles ne sont pas confirmées.
+La livraison de ces écrans ne doit pas ouvrir Stripe : conserver la facturation fermée
+jusqu'à la configuration et à la validation prévues dans `docs/STRIPE_SANDBOX.md`.
+
 ```bash
 cd ~/fab
 

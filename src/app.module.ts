@@ -12,6 +12,7 @@ import { MessagingModule } from "./modules/messaging/messaging.module";
 import { ProfilesModule } from "./modules/profiles/profiles.module";
 import { ResourceDocumentsModule } from "./modules/resource-documents/resource-documents.module";
 import { SearchModule } from "./modules/search/search.module";
+import { homeNannyConfigurationSchema } from "./modules/search/home-nanny.service";
 import { SystemStatusModule } from "./modules/system-status/system-status.module";
 import { UsersModule } from "./modules/users/users.module";
 import { PrismaModule } from "./prisma/prisma.module";
@@ -69,7 +70,7 @@ const isProduction = process.env.NODE_ENV === "production";
         N8N_ALLY_WEBHOOK_SECRET: Joi.string().allow("").optional(),
         RESOURCE_DOCUMENTS_DIR: Joi.string().default("/app/private/uploads/resource-documents"),
         RESOURCE_DOCUMENT_MAX_MB: Joi.number().default(10)
-      })
+      }).concat(homeNannyConfigurationSchema)
     }),
     ThrottlerModule.forRoot({
       throttlers: [{ ttl: 60_000, limit: 60 }]

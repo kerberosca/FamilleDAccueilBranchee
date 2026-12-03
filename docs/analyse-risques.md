@@ -93,3 +93,14 @@ Ce document peut être complété (nouvelles fonctionnalités, incidents) et rel
 | Fuite du jeton d’API ou des preuves | Secrets serveur hors Git, aucun secret dans le frontend, aucune route publique du journal, pas de coordonnées ni de réponses du fournisseur dans les logs. Les preuves contiennent des données personnelles et restent réservées à l’équipe autorisée. |
 | Réussite affichée malgré une panne | FAB attend la réponse Cyberimpact et la mise à jour du journal. Échec ou délai dépassé : message d’erreur, coordonnées conservées, nouvel essai qui relit les groupes. Une preuve PENDING/FAILED peut correspondre à une transmission partielle et doit être vérifiée chez Cyberimpact avant intervention manuelle. |
 | Limite appliquée à tous les visiteurs derrière le proxy | IP de Caddy utilisée seulement avec NEWSLETTER_TRUST_PROXY=true et API liée à 127.0.0.1. Le réglage reste false pour un accès direct. |
+
+## 7. Accompagnement Home Nanny et parcours famille
+
+| Risque | Mesure et limite |
+|--------|-----------------|
+| Coordonnées du partenaire accessibles sans abonnement | Autorisation côté API réservée au rôle actif Famille et aux droits d'abonnement existants. Aucune coordonnée dans la réponse verrouillée, le JavaScript public ou les variables NEXT_PUBLIC. |
+| Coordonnées conservées après déconnexion ou changement de compte | Réponses de recherche sans mise en cache; données liées à la session et réponses obsolètes ignorées par le navigateur. |
+| Proposition d'abonnement alors que les paiements sont fermés | Message préparatoire pour les familles sans accès. La fermeture des nouveaux paiements ne supprime pas les droits des abonnements actifs. |
+| Abonnement annoncé actif sur le seul retour du navigateur | Confirmation fondée sur hasPremiumAccess renvoyé par l'API; attente bornée, état d'erreur et actualisation manuelle. |
+| Confusion entre abonnement FAB et prestation de recrutement | Frais Home Nanny annoncés distincts avant la proposition d'abonnement; contact direct à l'initiative de la famille. |
+| Mise en service sans coordonnées validées | HOME_NANNY_ENABLED=false par défaut; au moins une coordonnée valide obligatoire à l'activation. Voir docs/FAMILLES-HOME-NANNY.md. |

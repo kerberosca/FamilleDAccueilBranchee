@@ -12,6 +12,7 @@ import { JwtPayload } from "../../common/types/jwt-payload.type";
 import { PrismaService } from "../../prisma/prisma.service";
 import { SubscriptionAccessService } from "../billing/subscription-access.service";
 import { SearchResourcesDto } from "./dto/search-resources.dto";
+import { HomeNannyService } from "./home-nanny.service";
 
 const PREMIUM_PAGE_SIZE = 10;
 const PREVIEW_LIMIT = 3;
@@ -20,7 +21,8 @@ const PREVIEW_LIMIT = 3;
 export class SearchService {
   constructor(
     private readonly prisma: PrismaService,
-    private readonly subscriptionAccessService: SubscriptionAccessService
+    private readonly subscriptionAccessService: SubscriptionAccessService,
+    private readonly homeNannyService: HomeNannyService
   ) {}
 
   async searchResources(query: SearchResourcesDto, user?: JwtPayload) {
@@ -46,7 +48,11 @@ export class SearchService {
             OR: [{ postalCode: normalizedPostalCode }, { postalCode: { startsWith: prefix } }]
           })
     };
-    const premium = await this.hasFullSearchAccess(user);
+    const hasFamilySubscription =
+      user?.role === Role.FAMILY
+        ? await this.subscriptionAccessService.hasActiveFamilySubscription(user.sub)
+        : false;
+    const premium = user?.role === Role.ADMIN || hasFamilySubscription;
     const take = premium ? PREMIUM_PAGE_SIZE : PREVIEW_LIMIT;
     const skip = premium ? (page - 1) * PREMIUM_PAGE_SIZE : 0;
 
@@ -66,6 +72,7 @@ export class SearchService {
       page: premium ? page : 1,
       pageSize: take,
       limitedPreview: !premium,
+      homeNanny: this.homeNannyService.forSearch(totalFound, user, hasFamilySubscription),
       deliveryMode,
       matchingStrategy: isRemoteSearch
         ? "Tutorat à distance offert partout au Québec."
@@ -100,20 +107,6 @@ export class SearchService {
             }
       )
     };
-  }
-
-  /** Famille abonnée ou administrateur : résultats complets (contacts, pagination). */
-  private async hasFullSearchAccess(user?: JwtPayload): Promise<boolean> {
-    if (!user) {
-      return false;
-    }
-    if (user.role === Role.ADMIN) {
-      return true;
-    }
-    if (user.role !== Role.FAMILY) {
-      return false;
-    }
-    return this.subscriptionAccessService.hasActiveFamilySubscription(user.sub);
   }
 }
 

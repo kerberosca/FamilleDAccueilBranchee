@@ -1,6 +1,7 @@
 "use client";
 
 import { AUTH_TOKENS_EVENT } from "./auth-constants";
+import { getAuthSessionVersion } from "./auth-session";
 
 export const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:3000/api/v1";
 
@@ -18,6 +19,8 @@ export class ApiError extends Error {
 type RequestOptions = {
   token?: string | null;
   body?: unknown;
+  cache?: RequestCache;
+  signal?: AbortSignal;
 };
 
 export async function apiGet<T>(path: string, options: RequestOptions = {}): Promise<T> {
@@ -58,18 +61,20 @@ export async function apiPostForm<T>(path: string, formData: FormData, options: 
   return json as T;
 }
 
-async function tryRefresh(): Promise<string | null> {
-  if (typeof window === "undefined") return null;
+async function tryRefresh(sessionVersion: number, signal?: AbortSignal): Promise<string | null> {
+  if (typeof window === "undefined" || signal?.aborted || getAuthSessionVersion() !== sessionVersion) return null;
   const url = `${API_BASE}/auth/refresh`;
   try {
     const res = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       credentials: "include",
+      signal,
       body: JSON.stringify({})
     });
-    if (!res.ok) return null;
+    if (!res.ok || signal?.aborted || getAuthSessionVersion() !== sessionVersion) return null;
     const data = (await res.json()) as { accessToken: string };
+    if (signal?.aborted || getAuthSessionVersion() !== sessionVersion) return null;
     window.dispatchEvent(
       new CustomEvent(AUTH_TOKENS_EVENT, { detail: { accessToken: data.accessToken } })
     );
@@ -90,6 +95,7 @@ async function requestJson<T>(
   options: RequestOptions & { method: "GET" | "POST" | "PATCH" | "DELETE" },
   isRetryAfterRefresh = false
 ): Promise<T> {
+  const sessionVersion = getAuthSessionVersion();
   const url = `${API_BASE}${path.startsWith("/") ? path : `/${path}`}`;
   const headers: Record<string, string> = {
     "Content-Type": "application/json"
@@ -103,6 +109,8 @@ async function requestJson<T>(
     method: options.method,
     headers,
     credentials: "include",
+    cache: options.cache,
+    signal: options.signal,
     body: options.method === "GET" ? undefined : (typeof options.body === "undefined" ? undefined : JSON.stringify(options.body))
   });
 
@@ -118,7 +126,13 @@ async function requestJson<T>(
       typeof window !== "undefined" &&
       !path.includes("/auth/refresh") && !path.includes("/auth/login")
     ) {
-      const newAccess = await tryRefresh();
+      const newAccess = await tryRefresh(sessionVersion, options.signal);
+      if (options.signal?.aborted) {
+        throw new DOMException("La requête a été interrompue.", "AbortError");
+      }
+      if (getAuthSessionVersion() !== sessionVersion) {
+        throw new ApiError("Votre session a changé. Veuillez réessayer.", 401);
+      }
       if (newAccess) {
         return requestJson<T>(path, { ...options, token: newAccess }, true);
       }
