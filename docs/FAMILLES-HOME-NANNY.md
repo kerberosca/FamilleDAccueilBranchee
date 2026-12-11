@@ -32,9 +32,9 @@ La réponse personnalisée est servie sans mise en cache. Le navigateur attend l
 
 ## Offre commerciale à configurer ultérieurement dans Stripe
 
-Informations reçues le 3 décembre 2026 : tarif prévu de **59,99 $ CAD par mois** et code promotionnel donnant **10 $ de rabais chaque mois**, soit **49,99 $ CAD par mois** avec le code. Le code sera remis personnellement au groupe mentionné dans les échanges. Le montant affiché dans FAB reste lu depuis le prix Stripe configuré; il n'est pas codé en dur.
+Tarif confirmé, avec la précision fiscale du 11 décembre 2026 : **59,99 $ CAD par mois, plus taxes** et code promotionnel donnant **10 $ de rabais chaque mois**, soit **49,99 $ CAD par mois, plus taxes** avec le code. Le code est remis personnellement au groupe mentionné dans les échanges; la famille doit le connaître et le saisir dans FAB. Le montant affiché dans FAB reste lu depuis le prix Stripe configuré; il n'est pas codé en dur.
 
-Le rabais mensuel récurrent est confirmé. Avant de créer la promotion, confirmer son code, les bénéficiaires, les éventuelles limites d'utilisation ou de validité du code et le traitement des taxes.
+Le rabais mensuel récurrent est confirmé. Configurer la promotion pour le seul produit FAB, avec une durée permanente, puis renseigner le code et son identifiant côté serveur selon `docs/STRIPE_SANDBOX.md`. Les éventuelles limites d'utilisation du code et la configuration de collecte fiscale réelle restent à vérifier avant l'ouverture.
 
 Le compte Stripe, le prix et la fiscalité restent à configurer selon `docs/STRIPE_SANDBOX.md`. Garder `STRIPE_BILLING_MODE=DISABLED` et `STRIPE_CHECKOUT_ENABLED=false` jusque-là. Le courriel officiel Home Nanny fourni dans les échanges se renseigne directement dans la configuration serveur, sans le versionner. Activer le service après validation des contrôles d'accès.
 

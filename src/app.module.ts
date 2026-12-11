@@ -44,6 +44,8 @@ const isProduction = process.env.NODE_ENV === "production";
         STRIPE_SECRET_KEY: Joi.string().allow("").optional(),
         STRIPE_FAMILY_SUBSCRIPTION_PRICE_ID: Joi.string().allow("").optional(),
         STRIPE_WEBHOOK_SECRET: Joi.string().allow("").optional(),
+        STRIPE_FAMILY_PROMOTION_CODE: Joi.string().trim().max(64).allow("").optional(),
+        STRIPE_FAMILY_PROMOTION_CODE_ID: Joi.string().trim().pattern(/^promo_[A-Za-z0-9]+$/).allow("").optional(),
         STRIPE_RECONCILIATION_INTERVAL_MS: Joi.number().min(60000).default(21600000),
         RESEND_API_KEY: Joi.string().allow("").optional(),
         EMAIL_FROM: Joi.string().allow("").optional(),

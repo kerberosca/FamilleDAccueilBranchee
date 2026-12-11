@@ -10,6 +10,7 @@ import {
   ResourceServiceDeliveryMode,
   ResourceVerificationStatus,
   Role,
+  StripeCheckoutSessionStatus,
   StripeEnvironment,
   SubscriptionStatus,
   TrainingEmailStatus,
@@ -39,6 +40,12 @@ describe("Smoke e2e", () => {
 
   let stripeCustomerCounter = 0;
   let stripeCheckoutCounter = 0;
+  const stripeSessions = new Map<string, Stripe.Checkout.Session>();
+  const stripeSessionKeys = new Map<string, string>();
+  const stripeCustomerKeys = new Map<string, { params: string; customer: { id: string; metadata: Stripe.MetadataParam } }>();
+  const familyPromotionCode = "FAB_PRIVATE_TEST";
+  const familyPromotionCodeId = "promo_familytest";
+  const checkoutSnapshot = (session: Stripe.Checkout.Session): Stripe.Checkout.Session => JSON.parse(JSON.stringify(session));
   const stripePrice = {
     id: "price_family_mock",
     object: "price",
@@ -49,24 +56,52 @@ describe("Smoke e2e", () => {
     unit_amount: 1900,
     recurring: { interval: "month", interval_count: 1 }
   } as unknown as Stripe.Price;
-  const stripeCreateCustomerMock = jest.fn(async (params: Stripe.CustomerCreateParams) => ({
-    id: `cus_test_${++stripeCustomerCounter}`,
-    metadata: params.metadata ?? {}
-  }));
-  const stripeCreateSessionMock = jest.fn(async () => {
+  const stripeCreateCustomerMock = jest.fn(async (params: Stripe.CustomerCreateParams, options?: Stripe.RequestOptions) => {
+    const existing = options?.idempotencyKey ? stripeCustomerKeys.get(options.idempotencyKey) : undefined;
+    if (existing) {
+      expect(JSON.stringify(params)).toBe(existing.params);
+      return existing.customer;
+    }
+    const customer = {
+      id: `cus_test_${++stripeCustomerCounter}`,
+      metadata: typeof params.metadata === "object" && params.metadata ? params.metadata : {}
+    };
+    if (options?.idempotencyKey) stripeCustomerKeys.set(options.idempotencyKey, { params: JSON.stringify(params), customer });
+    return customer;
+  });
+  const createStripeSessionFixture = async (params: Stripe.Checkout.SessionCreateParams, options?: Stripe.RequestOptions) => {
+    const existingId = options?.idempotencyKey ? stripeSessionKeys.get(options.idempotencyKey) : undefined;
+    if (existingId) return checkoutSnapshot(stripeSessions.get(existingId)!);
     const number = ++stripeCheckoutCounter;
-    return {
+    const session = {
       url: `https://stripe.local/checkout/session-${number}`,
       id: `cs_test_${number}`,
-      expires_at: Math.floor(Date.now() / 1000) + 1800
-    };
-  });
-  const stripeRetrieveSessionMock = jest.fn(async (id: string) => ({
+      status: "open",
+      customer: params.customer,
+      metadata: params.metadata ?? {},
+      subscription: null,
+      expires_at: params.expires_at ?? Math.floor(Date.now() / 1000) + 1800
+    } as unknown as Stripe.Checkout.Session;
+    stripeSessions.set(session.id, session);
+    if (options?.idempotencyKey) stripeSessionKeys.set(options.idempotencyKey, session.id);
+    return checkoutSnapshot(session);
+  };
+  const stripeCreateSessionMock = jest.fn(createStripeSessionFixture);
+  const stripeRetrieveSessionMock = jest.fn(async (id: string) => checkoutSnapshot(stripeSessions.get(id) ?? ({
     id,
     status: "open",
-    url: `https://stripe.local/checkout/${id}`
-  }));
-  const stripeExpireSessionMock = jest.fn(async (id: string) => ({ id, status: "expired" }));
+    url: `https://stripe.local/checkout/${id}`,
+    metadata: {}
+  } as Stripe.Checkout.Session)));
+  const expireStripeSessionFixture = async (id: string) => {
+    const session = stripeSessions.get(id);
+    if (session?.status === "complete") {
+      throw new Stripe.errors.StripeInvalidRequestError({ message: "Session already complete" });
+    }
+    if (session) session.status = "expired";
+    return checkoutSnapshot(session ?? ({ id, status: "expired" } as Stripe.Checkout.Session));
+  };
+  const stripeExpireSessionMock = jest.fn(expireStripeSessionFixture);
   const stripeSubscriptionRetrieveMock = jest.fn(async (id: string) => stripeSubscriptionFixture(id));
   const stripeSubscriptionCancelMock = jest.fn(async (id: string) =>
     stripeSubscriptionFixture(id, { status: "canceled", canceledAt: Math.floor(Date.now() / 1000) })
@@ -93,6 +128,40 @@ describe("Smoke e2e", () => {
       .expect(200, { received: true });
   };
 
+  const checkoutFamily = async (label: string) => {
+    const family = await prisma.user.create({
+      data: {
+        email: `stripe.${label}@local.test`,
+        passwordHash: "hash",
+        role: Role.FAMILY,
+        status: UserStatus.ACTIVE,
+        emailVerifiedAt: new Date(),
+        familyProfile: {
+          create: {
+            displayName: `Famille Stripe ${label}`,
+            postalCode: "H2X1Y4",
+            city: "Montréal",
+            region: "QC",
+            needsTags: [],
+            isInternalTest: true
+          }
+        }
+      },
+      include: { familyProfile: true }
+    });
+    const { accessToken } = await app.get(AuthService).issueTokensForUser(family.id);
+    const checkout = (body?: Record<string, unknown>) => {
+      const call = request(app.getHttpServer())
+        .post("/api/v1/billing/family/checkout-session")
+        .set("Authorization", `Bearer ${accessToken}`);
+      return body === undefined ? call : call.send(body);
+    };
+    return { family, accessToken, checkout };
+  };
+
+  const openRemoteSessions = (stripeCustomerId: string) =>
+    [...stripeSessions.values()].filter((session) => session.customer === stripeCustomerId && session.status === "open");
+
   beforeAll(async () => {
     configureTestEnv();
     execSync("npx prisma db push --skip-generate", { stdio: "inherit", env: process.env });
@@ -108,6 +177,8 @@ describe("Smoke e2e", () => {
         taxMode: "AUTOMATIC",
         priceId: "price_family_mock",
         webhookSecret: "whsec_e2e_stripe",
+        familyPromotionCode,
+        familyPromotionCodeId,
         client: {
           prices: { retrieve: jest.fn(async () => stripePrice) },
           customers: { create: stripeCreateCustomerMock },
@@ -257,6 +328,32 @@ describe("Smoke e2e", () => {
           })
         )
     ).toThrow("ne correspond pas au mode LIVE");
+  });
+
+  it.each(["TEST", "LIVE"])("valide la paire promotion familiale sans lire les autres promotions Stripe en mode %s", (mode) => {
+    const baseConfig = {
+      STRIPE_BILLING_MODE: mode,
+      STRIPE_SECRET_KEY: `sk_${mode.toLowerCase()}_mock`,
+      STRIPE_FAMILY_SUBSCRIPTION_PRICE_ID: "price_mock",
+      STRIPE_WEBHOOK_SECRET: "whsec_mock"
+    };
+    const withoutPromotion = new StripeService(new ConfigService(baseConfig));
+    expect(withoutPromotion.familyPromotionCode).toBe("");
+    expect(withoutPromotion.familyPromotionCodeId).toBe("");
+    for (const promotion of [
+      { STRIPE_FAMILY_PROMOTION_CODE: "TEST_FAMILY" },
+      { STRIPE_FAMILY_PROMOTION_CODE_ID: "promo_testfamily" },
+      { STRIPE_FAMILY_PROMOTION_CODE: "TEST_FAMILY", STRIPE_FAMILY_PROMOTION_CODE_ID: "coupon_other" }
+    ]) {
+      expect(() => new StripeService(new ConfigService({ ...baseConfig, ...promotion }))).toThrow();
+    }
+    const configured = new StripeService(new ConfigService({
+      ...baseConfig,
+      STRIPE_FAMILY_PROMOTION_CODE: " test_family ",
+      STRIPE_FAMILY_PROMOTION_CODE_ID: " promo_testfamily "
+    }));
+    expect(configured.familyPromotionCode).toBe("TEST_FAMILY");
+    expect(configured.familyPromotionCodeId).toBe("promo_testfamily");
   });
 
   it("recherche le tutorat a distance partout au Quebec et conserve la recherche locale en personne", async () => {
@@ -1046,6 +1143,9 @@ describe("Smoke e2e", () => {
       publicState: "PREPARATORY"
     });
     expect(JSON.stringify(offer.body)).not.toContain("price_family_mock");
+    expect(offer.body.promotionCodeAvailable).toBe(true);
+    expect(JSON.stringify(offer.body)).not.toContain(familyPromotionCode);
+    expect(JSON.stringify(offer.body)).not.toContain(familyPromotionCodeId);
 
     const resourceToken = await loginAs("RESSOURCE");
     await request(app.getHttpServer())
@@ -1167,6 +1267,239 @@ describe("Smoke e2e", () => {
       .set("Authorization", `Bearer ${resourceToken}`)
       .expect(410);
     expect(resourceCheckout.body.message).toContain("gratuite");
+  });
+
+  it("refuse les codes inconnus et les champs Checkout non autorisés avant tout appel de création Stripe", async () => {
+    const { checkout } = await checkoutFamily("promotion-invalid");
+    const customerCalls = stripeCreateCustomerMock.mock.calls.length;
+    const checkoutCalls = stripeCreateSessionMock.mock.calls.length;
+    for (const body of [
+      { promotionCode: "ANOTHER_FORMEDUC_CODE" },
+      { promotionCode: "promo_otheraccount" },
+      { promotionCode: 123 },
+      { promotionCode: null },
+      { promotionCode: "a".repeat(65) },
+      { promotionCode: familyPromotionCode, priceId: "price_other" },
+      { promotionCode: familyPromotionCode, discount: "promo_otheraccount" },
+      { amount: 1 }
+    ]) {
+      await checkout(body).expect(400);
+    }
+    expect(stripeCreateCustomerMock).toHaveBeenCalledTimes(customerCalls);
+    expect(stripeCreateSessionMock).toHaveBeenCalledTimes(checkoutCalls);
+  });
+
+  it("applique exclusivement la promotion configurée après normalisation et remplace une séance au changement de choix", async () => {
+    const { family, checkout } = await checkoutFamily("promotion-switch");
+    const start = stripeCreateSessionMock.mock.calls.length;
+    const first = await checkout().expect(201);
+    const customer = await prisma.familyStripeCustomer.findUniqueOrThrow({
+      where: { familyProfileId_environment: { familyProfileId: family.familyProfile!.id, environment: StripeEnvironment.TEST } }
+    });
+    const baseSession = openRemoteSessions(customer.stripeCustomerId)[0];
+    expect(stripeCreateSessionMock.mock.calls[start][0].discounts).toBeUndefined();
+    expect(stripeCreateSessionMock.mock.calls[start][0].allow_promotion_codes).toBeUndefined();
+    const reduced = await checkout({ promotionCode: `  ${familyPromotionCode.toLowerCase()}  ` }).expect(201);
+    expect(reduced.body.checkoutUrl).not.toBe(first.body.checkoutUrl);
+    expect(baseSession.status).toBe("expired");
+    const discountedParams = stripeCreateSessionMock.mock.calls[start + 1][0];
+    expect(discountedParams.discounts).toEqual([{ promotion_code: familyPromotionCodeId }]);
+    expect(discountedParams.metadata).toMatchObject({ familyPromotionCodeId });
+    expect(discountedParams.allow_promotion_codes).toBeUndefined();
+    const repeated = await checkout({ promotionCode: familyPromotionCode }).expect(201);
+    expect(repeated.body).toEqual(reduced.body);
+    expect(stripeCreateSessionMock.mock.calls.length).toBe(start + 2);
+    const withoutCode = await checkout({ promotionCode: "  " }).expect(201);
+    expect(withoutCode.body.checkoutUrl).not.toBe(reduced.body.checkoutUrl);
+    expect(stripeCreateSessionMock.mock.calls[start + 2][0].discounts).toBeUndefined();
+    expect(openRemoteSessions(customer.stripeCustomerId)).toHaveLength(1);
+    expect(await prisma.stripeCheckoutSession.count({
+      where: { familyStripeCustomerId: customer.id, status: StripeCheckoutSessionStatus.OPEN }
+    })).toBe(1);
+  });
+
+  it("conserve une seule séance pour deux clics simultanés avec le même code", async () => {
+    const { family, checkout } = await checkoutFamily("promotion-concurrent-same");
+    const [first, second] = await Promise.all([
+      checkout({ promotionCode: familyPromotionCode }).expect(201),
+      checkout({ promotionCode: familyPromotionCode.toLowerCase() }).expect(201)
+    ]);
+    expect(first.body).toEqual(second.body);
+    const customer = await prisma.familyStripeCustomer.findUniqueOrThrow({
+      where: { familyProfileId_environment: { familyProfileId: family.familyProfile!.id, environment: StripeEnvironment.TEST } }
+    });
+    expect(openRemoteSessions(customer.stripeCustomerId)).toHaveLength(1);
+    expect(await prisma.stripeCheckoutSession.count({ where: { familyStripeCustomerId: customer.id } })).toBe(1);
+  });
+
+  it("ne laisse jamais deux séances payables lors de choix promotionnels simultanés différents", async () => {
+    const { family, checkout } = await checkoutFamily("promotion-concurrent-different");
+    const responses = await Promise.all([checkout(), checkout({ promotionCode: familyPromotionCode })]);
+    expect(responses.map((response) => ({ status: response.status, message: response.body.message ?? "" })))
+      .toEqual(expect.arrayContaining([expect.objectContaining({ status: 201 })]));
+    expect(responses.every((response) => [201, 409].includes(response.status))).toBe(true);
+    const customer = await prisma.familyStripeCustomer.findUniqueOrThrow({
+      where: { familyProfileId_environment: { familyProfileId: family.familyProfile!.id, environment: StripeEnvironment.TEST } }
+    });
+    expect(openRemoteSessions(customer.stripeCustomerId)).toHaveLength(1);
+    expect(await prisma.stripeCheckoutSession.count({
+      where: { familyStripeCustomerId: customer.id, status: StripeCheckoutSessionStatus.OPEN }
+    })).toBe(1);
+    expect(await prisma.stripeCheckoutSession.count({ where: { familyStripeCustomerId: customer.id } })).toBeLessThanOrEqual(2);
+  });
+
+  it("rejoue la même création après une réponse perdue et ne libère pas son slot après deux minutes", async () => {
+    const { family, checkout } = await checkoutFamily("promotion-create-network");
+    const calls = stripeCreateSessionMock.mock.calls.length;
+    stripeCreateSessionMock.mockImplementationOnce(async (params, options) => {
+      await createStripeSessionFixture(params, options);
+      throw new Error("Réponse de création perdue");
+    });
+    await checkout({ promotionCode: familyPromotionCode }).expect(503);
+    const customer = await prisma.familyStripeCustomer.findUniqueOrThrow({
+      where: { familyProfileId_environment: { familyProfileId: family.familyProfile!.id, environment: StripeEnvironment.TEST } }
+    });
+    const pending = await prisma.stripeCheckoutSession.findFirstOrThrow({ where: { familyStripeCustomerId: customer.id } });
+    await prisma.stripeCheckoutSession.update({ where: { id: pending.id }, data: { updatedAt: new Date(Date.now() - 3 * 60_000) } });
+    await checkout().expect(409);
+    await checkout({ promotionCode: familyPromotionCode }).expect(201);
+    expect(stripeCreateSessionMock.mock.calls[calls][1]?.idempotencyKey).toBe(stripeCreateSessionMock.mock.calls[calls + 1][1]?.idempotencyKey);
+    expect(stripeCreateSessionMock.mock.calls[calls][0]).toEqual(stripeCreateSessionMock.mock.calls[calls + 1][0]);
+    expect(openRemoteSessions(customer.stripeCustomerId)).toHaveLength(1);
+    expect(await prisma.stripeCheckoutSession.count({ where: { familyStripeCustomerId: customer.id } })).toBe(1);
+  });
+
+  it("conserve le slot sans identifiant même après un rejet 4xx de Stripe", async () => {
+    const { family, checkout } = await checkoutFamily("promotion-definitive-rejection");
+    stripeCreateSessionMock.mockRejectedValueOnce(new Stripe.errors.StripeInvalidRequestError({
+      message: "Promotion code is inactive",
+      statusCode: 400
+    }));
+    await checkout({ promotionCode: familyPromotionCode }).expect(503);
+    await checkout().expect(409);
+    const customer = await prisma.familyStripeCustomer.findUniqueOrThrow({
+      where: { familyProfileId_environment: { familyProfileId: family.familyProfile!.id, environment: StripeEnvironment.TEST } }
+    });
+    const sessions = await prisma.stripeCheckoutSession.findMany({ where: { familyStripeCustomerId: customer.id } });
+    expect(sessions).toHaveLength(1);
+    expect(sessions[0].status).toBe(StripeCheckoutSessionStatus.OPEN);
+    expect(sessions[0].activeKey).not.toBeNull();
+    expect(openRemoteSessions(customer.stripeCustomerId)).toHaveLength(0);
+  });
+
+  it("ne libère pas une création ambiguë lorsqu'une nouvelle tentative reçoit un rejet 4xx", async () => {
+    const { family, checkout } = await checkoutFamily("promotion-ambiguous-then-rejected");
+    const calls = stripeCreateSessionMock.mock.calls.length;
+    stripeCreateSessionMock.mockImplementationOnce(async (params, options) => {
+      await createStripeSessionFixture(params, options);
+      throw new Error("Réponse perdue après création");
+    });
+    await checkout({ promotionCode: familyPromotionCode }).expect(503);
+    stripeCreateSessionMock.mockRejectedValueOnce(new Stripe.errors.StripePermissionError({
+      message: "Checkout response unavailable",
+      statusCode: 403
+    }));
+    await checkout({ promotionCode: familyPromotionCode }).expect(503);
+    await checkout().expect(409);
+    expect(stripeCreateSessionMock.mock.calls[calls][1]?.idempotencyKey).toBe(stripeCreateSessionMock.mock.calls[calls + 1][1]?.idempotencyKey);
+    const customer = await prisma.familyStripeCustomer.findUniqueOrThrow({
+      where: { familyProfileId_environment: { familyProfileId: family.familyProfile!.id, environment: StripeEnvironment.TEST } }
+    });
+    expect(openRemoteSessions(customer.stripeCustomerId)).toHaveLength(1);
+    expect(await prisma.stripeCheckoutSession.count({ where: { familyStripeCustomerId: customer.id } })).toBe(1);
+    await checkout({ promotionCode: familyPromotionCode }).expect(201);
+    expect(openRemoteSessions(customer.stripeCustomerId)).toHaveLength(1);
+  });
+
+  it("garde la séance existante si sa lecture ou son expiration échoue", async () => {
+    const { family, checkout } = await checkoutFamily("promotion-replace-network");
+    await checkout().expect(201);
+    const customer = await prisma.familyStripeCustomer.findUniqueOrThrow({
+      where: { familyProfileId_environment: { familyProfileId: family.familyProfile!.id, environment: StripeEnvironment.TEST } }
+    });
+    const existing = openRemoteSessions(customer.stripeCustomerId)[0];
+    const calls = stripeCreateSessionMock.mock.calls.length;
+    stripeRetrieveSessionMock.mockRejectedValueOnce(new Error("Lecture indisponible"));
+    await checkout({ promotionCode: familyPromotionCode }).expect(503);
+    expect(stripeCreateSessionMock).toHaveBeenCalledTimes(calls);
+    stripeExpireSessionMock.mockRejectedValueOnce(new Error("Expiration indisponible"));
+    await checkout({ promotionCode: familyPromotionCode }).expect(503);
+    expect(existing.status).toBe("open");
+    expect(stripeCreateSessionMock).toHaveBeenCalledTimes(calls);
+    const local = await prisma.stripeCheckoutSession.findFirstOrThrow({ where: { familyStripeCustomerId: customer.id } });
+    expect(local).toMatchObject({ status: StripeCheckoutSessionStatus.OPEN, stripeCheckoutSessionId: existing.id });
+    expect(local.activeKey).not.toBeNull();
+    await checkout({ promotionCode: familyPromotionCode }).expect(201);
+    expect(existing.status).toBe("expired");
+    expect(openRemoteSessions(customer.stripeCustomerId)).toHaveLength(1);
+  });
+
+  it("confirme une expiration dont la réponse a été perdue avant de remplacer la séance", async () => {
+    const { family, checkout } = await checkoutFamily("promotion-expire-response");
+    await checkout().expect(201);
+    stripeExpireSessionMock.mockImplementationOnce(async (id) => {
+      await expireStripeSessionFixture(id);
+      throw new Error("Réponse d'expiration perdue");
+    });
+    await checkout({ promotionCode: familyPromotionCode }).expect(201);
+    const customer = await prisma.familyStripeCustomer.findUniqueOrThrow({
+      where: { familyProfileId_environment: { familyProfileId: family.familyProfile!.id, environment: StripeEnvironment.TEST } }
+    });
+    expect(openRemoteSessions(customer.stripeCustomerId)).toHaveLength(1);
+  });
+
+  it("refuse de remplacer une séance complète même si le webhook d'abonnement tarde", async () => {
+    const { family, checkout } = await checkoutFamily("promotion-complete");
+    await checkout().expect(201);
+    const customer = await prisma.familyStripeCustomer.findUniqueOrThrow({
+      where: { familyProfileId_environment: { familyProfileId: family.familyProfile!.id, environment: StripeEnvironment.TEST } }
+    });
+    const session = openRemoteSessions(customer.stripeCustomerId)[0];
+    session.status = "complete";
+    const calls = stripeCreateSessionMock.mock.calls.length;
+    await checkout({ promotionCode: familyPromotionCode }).expect(409);
+    await checkout().expect(409);
+    expect(stripeCreateSessionMock).toHaveBeenCalledTimes(calls);
+    expect(await prisma.stripeCheckoutSession.count({ where: { familyStripeCustomerId: customer.id } })).toBe(1);
+  });
+
+  it("synchronise une séance complète avant de libérer son slot et bloque un nouveau Checkout", async () => {
+    const { family, checkout } = await checkoutFamily("promotion-complete-subscription");
+    await checkout().expect(201);
+    const customer = await prisma.familyStripeCustomer.findUniqueOrThrow({
+      where: { familyProfileId_environment: { familyProfileId: family.familyProfile!.id, environment: StripeEnvironment.TEST } }
+    });
+    const session = openRemoteSessions(customer.stripeCustomerId)[0];
+    session.status = "complete";
+    session.subscription = "sub_checkout_completed_before_webhook";
+    stripeSubscriptionRetrieveMock.mockImplementationOnce(async (id) => stripeSubscriptionFixture(id, {
+      customerId: customer.stripeCustomerId,
+      billingReference: customer.billingReference,
+      status: "active"
+    }));
+    const calls = stripeCreateSessionMock.mock.calls.length;
+    await checkout({ promotionCode: familyPromotionCode }).expect(409);
+    await checkout().expect(409);
+    expect(stripeCreateSessionMock).toHaveBeenCalledTimes(calls);
+    await expect(prisma.subscription.findUnique({ where: { stripeSubscriptionId: "sub_checkout_completed_before_webhook" } }))
+      .resolves.toMatchObject({ status: SubscriptionStatus.ACTIVE, userId: family.id });
+    await expect(prisma.stripeCheckoutSession.findUnique({ where: { stripeCheckoutSessionId: session.id } }))
+      .resolves.toMatchObject({ status: StripeCheckoutSessionStatus.COMPLETED, activeKey: null });
+  });
+
+  it("réutilise les anciens slots sans suffixe promotionnel", async () => {
+    const { family, checkout } = await checkoutFamily("promotion-legacy-slot");
+    await checkout().expect(201);
+    const customer = await prisma.familyStripeCustomer.findUniqueOrThrow({
+      where: { familyProfileId_environment: { familyProfileId: family.familyProfile!.id, environment: StripeEnvironment.TEST } }
+    });
+    const local = await prisma.stripeCheckoutSession.findFirstOrThrow({ where: { familyStripeCustomerId: customer.id } });
+    await prisma.stripeCheckoutSession.update({ where: { id: local.id }, data: { activeKey: `TEST:${customer.id}` } });
+    const calls = stripeCreateSessionMock.mock.calls.length;
+    await checkout().expect(201);
+    expect(stripeCreateSessionMock).toHaveBeenCalledTimes(calls);
+    await checkout({ promotionCode: familyPromotionCode }).expect(201);
+    expect(openRemoteSessions(customer.stripeCustomerId)).toHaveLength(1);
   });
 
   it("exige la signature réelle du corps brut Stripe et ignore un événement en double", async () => {
@@ -1321,7 +1654,7 @@ describe("Smoke e2e", () => {
     });
   });
 
-  it("bloque l'accès au premier paiement échoué et le restaure après invoice.paid", async () => {
+  it("bloque l'accès au renouvellement échoué et le restaure après invoice.paid", async () => {
     const authService = app.get(AuthService);
     const family = await prisma.user.create({
       data: {
@@ -1356,7 +1689,7 @@ describe("Smoke e2e", () => {
         stripeSubscriptionFixture(id, {
           customerId: customer.stripeCustomerId,
           billingReference: customer.billingReference,
-          status: "active"
+          status: "past_due"
         })
       )
       .mockImplementationOnce(async (id: string) =>
@@ -1435,6 +1768,78 @@ describe("Smoke e2e", () => {
     await expect(
       prisma.subscription.findUnique({ where: { stripeSubscriptionId: "sub_invoice_cycle" } })
     ).resolves.toMatchObject({ status: SubscriptionStatus.ACTIVE, paymentFailedAt: null });
+  });
+
+  it("conserve le statut INCOMPLETE de Stripe après un premier paiement échoué", async () => {
+    const { family, accessToken } = await checkoutFamily("invoice-initial-incomplete");
+    const customer = await prisma.familyStripeCustomer.create({
+      data: {
+        familyProfileId: family.familyProfile!.id,
+        environment: StripeEnvironment.TEST,
+        stripeCustomerId: "cus_initial_incomplete",
+        billingReference: "billing-initial-incomplete"
+      }
+    });
+    stripeSubscriptionRetrieveMock.mockImplementationOnce(async (id) => stripeSubscriptionFixture(id, {
+      customerId: customer.stripeCustomerId,
+      billingReference: customer.billingReference,
+      status: "incomplete"
+    }));
+    await sendSignedStripeEvent("evt_initial_payment_failed", "invoice.payment_failed", {
+      id: "in_initial_failed",
+      object: "invoice",
+      parent: { type: "subscription_details", subscription_details: { subscription: "sub_initial_incomplete" } }
+    });
+    await expect(prisma.subscription.findUnique({ where: { stripeSubscriptionId: "sub_initial_incomplete" } }))
+      .resolves.toMatchObject({ status: SubscriptionStatus.INCOMPLETE, paymentFailedAt: null });
+    const summary = await request(app.getHttpServer())
+      .get("/api/v1/billing/family/subscription")
+      .set("Authorization", `Bearer ${accessToken}`)
+      .expect(200);
+    expect(summary.body).toMatchObject({ status: SubscriptionStatus.INCOMPLETE, hasPremiumAccess: false });
+  });
+
+  it.each([
+    ["invoice.paid", "invoice.payment_failed"],
+    ["invoice.payment_failed", "invoice.paid"]
+  ])("respecte Stripe ACTIVE pour deux événements de même seconde dans l'ordre %s puis %s et leur rejeu", async (firstType, secondType) => {
+    const label = firstType === "invoice.paid" ? "paid-then-failed" : "failed-then-paid";
+    const { family, accessToken } = await checkoutFamily(`same-second-${label}`);
+    const customer = await prisma.familyStripeCustomer.create({
+      data: {
+        familyProfileId: family.familyProfile!.id,
+        environment: StripeEnvironment.TEST,
+        stripeCustomerId: `cus_same_second_${label}`,
+        billingReference: `billing-same-second-${label}`
+      }
+    });
+    const subscriptionId = `sub_same_second_${label}`;
+    const eventAt = Math.floor(Date.now() / 1000) - 5;
+    const invoice = {
+      id: `in_same_second_${label}`,
+      object: "invoice",
+      parent: { type: "subscription_details", subscription_details: { subscription: subscriptionId } }
+    };
+    for (const [index, type] of [firstType, secondType].entries()) {
+      stripeSubscriptionRetrieveMock.mockImplementationOnce(async (id) => stripeSubscriptionFixture(id, {
+        customerId: customer.stripeCustomerId,
+        billingReference: customer.billingReference,
+        status: "active"
+      }));
+      await sendSignedStripeEvent(`evt_same_second_${label}_${index}`, type, invoice, eventAt);
+      await expect(prisma.subscription.findUnique({ where: { stripeSubscriptionId: subscriptionId } }))
+        .resolves.toMatchObject({ status: SubscriptionStatus.ACTIVE, paymentFailedAt: null });
+    }
+    const beforeReplay = stripeSubscriptionRetrieveMock.mock.calls.length;
+    await sendSignedStripeEvent(`evt_same_second_${label}_1`, secondType, invoice, eventAt);
+    expect(stripeSubscriptionRetrieveMock).toHaveBeenCalledTimes(beforeReplay);
+    const summary = await request(app.getHttpServer())
+      .get("/api/v1/billing/family/subscription")
+      .set("Authorization", `Bearer ${accessToken}`)
+      .expect(200);
+    expect(summary.body).toMatchObject({ status: SubscriptionStatus.ACTIVE, hasPremiumAccess: true });
+    await expect(prisma.subscription.findUnique({ where: { stripeSubscriptionId: subscriptionId } }))
+      .resolves.toMatchObject({ status: SubscriptionStatus.ACTIVE, paymentFailedAt: null });
   });
 
   it("conserve l'accès jusqu'à la fin d'une annulation planifiée puis le retire à la suppression Stripe", async () => {
@@ -4252,6 +4657,8 @@ function configureTestEnv() {
   process.env.STRIPE_TAX_MODE = "AUTOMATIC";
   process.env.STRIPE_FAMILY_SUBSCRIPTION_PRICE_ID = "price_family_mock";
   process.env.STRIPE_WEBHOOK_SECRET = "whsec_e2e_stripe";
+  process.env.STRIPE_FAMILY_PROMOTION_CODE = "";
+  process.env.STRIPE_FAMILY_PROMOTION_CODE_ID = "";
   process.env.STRIPE_RECONCILIATION_INTERVAL_MS = "60000";
   process.env.APP_FRONTEND_URL = "http://localhost:5173";
   process.env.ADMIN_EMAIL = "admin@fab.local";

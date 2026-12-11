@@ -1,11 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useId, useState } from "react";
 import { apiGet, apiPost } from "../lib/api";
 import { useAuth } from "../lib/auth-context";
 import { Alert } from "./ui/alert";
 import { Button } from "./ui/button";
 import { Card } from "./ui/card";
+import { Input } from "./ui/input";
 import type { FamilySubscriptionSummary } from "../lib/family-readiness";
 
 type FamilyOffer = {
@@ -16,6 +17,7 @@ type FamilyOffer = {
   taxes: "UNCONFIRMED" | "AUTOMATIC" | "DISABLED";
   publicState: "PREPARATORY" | "OPEN";
   reason: string | null;
+  promotionCodeAvailable?: boolean;
 };
 
 export type FamilySubscription = FamilySubscriptionSummary;
@@ -40,6 +42,8 @@ export function FamilyBillingCard({ compact = false }: { compact?: boolean }) {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [promotionCode, setPromotionCode] = useState("");
+  const promotionCodeId = useId();
 
   const load = useCallback(async () => {
     if (!accessToken) return;
@@ -60,6 +64,7 @@ export function FamilyBillingCard({ compact = false }: { compact?: boolean }) {
   }, [accessToken]);
 
   useEffect(() => {
+    setPromotionCode("");
     void load();
   }, [load]);
 
@@ -68,8 +73,10 @@ export function FamilyBillingCard({ compact = false }: { compact?: boolean }) {
     setBusy(true);
     setError(null);
     try {
+      const submittedPromotionCode = canUsePromotionCode ? promotionCode.trim() : "";
       const result = await apiPost<{ checkoutUrl: string }>("/billing/family/checkout-session", {
-        token: accessToken
+        token: accessToken,
+        body: submittedPromotionCode ? { promotionCode: submittedPromotionCode } : undefined
       });
       window.location.assign(result.checkoutUrl);
     } catch (caught) {
@@ -97,6 +104,7 @@ export function FamilyBillingCard({ compact = false }: { compact?: boolean }) {
     subscription && !["INACTIVE", "INCOMPLETE_EXPIRED", "CANCELED", "LEGACY"].includes(subscription.status)
   );
   const isPreparatory = offer?.publicState === "PREPARATORY" && !offer.available;
+  const canUsePromotionCode = !hasCurrentSubscription && offer?.available === true && offer.promotionCodeAvailable === true;
 
   return (
     <Card className="space-y-3 border-[#4e4771] bg-[#171134]/75 backdrop-blur-sm">
@@ -136,13 +144,35 @@ export function FamilyBillingCard({ compact = false }: { compact?: boolean }) {
       {!loading && offer?.amount && (offer.available || offer.publicState === "OPEN") ? (
         <p className="text-sm text-slate-300">
           Offre mensuelle : <strong className="text-white">{formatMoney(offer.amount, offer.currency)} / mois</strong>
-          {offer.taxes === "AUTOMATIC" ? ", taxes calculées au paiement" : ""}.
+          {offer.taxes === "AUTOMATIC" ? ", plus taxes calculées au paiement" : offer.taxes === "UNCONFIRMED" ? ", plus taxes" : ""}.
           {" "}Renouvellement automatique chaque mois. Vous pouvez annuler depuis le portail de facturation;
           l'accès est conservé jusqu'à la fin de la période payée.
         </p>
       ) : null}
 
       {!loading && !hasCurrentSubscription && offer?.reason ? <Alert tone="info">{offer.reason}</Alert> : null}
+
+      {!loading && canUsePromotionCode ? (
+        <div className="space-y-2">
+          <label htmlFor={promotionCodeId} className="block text-sm font-medium text-slate-200">
+            Code promotionnel (facultatif)
+          </label>
+          <Input
+            id={promotionCodeId}
+            value={promotionCode}
+            onChange={(event) => setPromotionCode(event.target.value)}
+            maxLength={64}
+            autoComplete="off"
+            autoCapitalize="none"
+            spellCheck={false}
+            disabled={busy}
+            aria-describedby={`${promotionCodeId}-help`}
+          />
+          <p id={`${promotionCodeId}-help`} className="text-sm text-slate-400">
+            Si vous avez reçu un code, saisissez-le ici. Le rabais applicable sera affiché au paiement sécurisé.
+          </p>
+        </div>
+      ) : null}
 
       {!loading ? (
         <div className="flex flex-wrap gap-2">

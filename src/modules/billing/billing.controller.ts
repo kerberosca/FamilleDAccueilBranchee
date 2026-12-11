@@ -1,4 +1,4 @@
-import { Controller, Get, Headers, HttpCode, Param, Post, RawBodyRequest, Req, UseGuards } from "@nestjs/common";
+import { Body, Controller, Get, Headers, HttpCode, Param, Post, RawBodyRequest, Req, UseGuards } from "@nestjs/common";
 import { ApiBearerAuth, ApiTags } from "@nestjs/swagger";
 import { Role } from "@prisma/client";
 import { Request } from "express";
@@ -9,6 +9,7 @@ import { JwtAuthGuard } from "../../common/guards/jwt-auth.guard";
 import { RolesGuard } from "../../common/guards/roles.guard";
 import { JwtPayload } from "../../common/types/jwt-payload.type";
 import { BillingService } from "./billing.service";
+import { FamilyCheckoutDto } from "./dto/family-checkout.dto";
 
 @ApiTags("billing")
 @Controller({ path: "billing", version: "1" })
@@ -49,8 +50,8 @@ export class BillingController {
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.FAMILY)
   @Post("family/checkout-session")
-  async createFamilyCheckoutSession(@CurrentUser() user: JwtPayload) {
-    return this.billingService.createFamilySubscriptionCheckoutSession(user.sub);
+  async createFamilyCheckoutSession(@CurrentUser() user: JwtPayload, @Body() input: FamilyCheckoutDto) {
+    return this.billingService.createFamilySubscriptionCheckoutSession(user.sub, input?.promotionCode);
   }
 
   @ApiBearerAuth()

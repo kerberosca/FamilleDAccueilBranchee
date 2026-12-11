@@ -13,13 +13,14 @@ import { ConfigService } from "@nestjs/config";
 import {
   Prisma,
   Role,
+  StripeCheckoutSession,
   StripeCheckoutSessionStatus,
   StripeEnvironment,
   StripeWebhookEventStatus,
   SubscriptionStatus,
   UserStatus
 } from "@prisma/client";
-import { randomUUID } from "crypto";
+import { createHash } from "crypto";
 import Stripe from "stripe";
 import { PrismaService } from "../../prisma/prisma.service";
 import { StripeService } from "./stripe.service";
@@ -87,6 +88,7 @@ export class BillingService implements OnModuleInit, OnModuleDestroy {
         interval: "month",
         taxes: "UNCONFIRMED",
         publicState: this.publicFamilyBillingState(),
+        promotionCodeAvailable: false,
         reason: "L'abonnement famille n'est pas encore ouvert. Aucun paiement ne peut être effectué pour le moment."
       };
     }
@@ -100,6 +102,7 @@ export class BillingService implements OnModuleInit, OnModuleDestroy {
       interval: "month",
       taxes: this.stripeService.taxMode,
       publicState: this.publicFamilyBillingState(),
+      promotionCodeAvailable: Boolean(this.stripeService.familyPromotionCode && this.stripeService.familyPromotionCodeId),
       reason
     };
   }
@@ -142,101 +145,51 @@ export class BillingService implements OnModuleInit, OnModuleDestroy {
     return this.toPublicSubscription(subscription, this.familyMatchesCurrentEnvironment(family));
   }
 
-  async createFamilySubscriptionCheckoutSession(userId: string) {
+  async createFamilySubscriptionCheckoutSession(userId: string, promotionCode?: string) {
     const family = await this.getFamilyContext(userId);
     this.assertCheckoutAllowed(family);
+    const promotionCodeId = this.resolveFamilyPromotionCode(promotionCode);
     await this.getValidatedPrice();
     const environment = this.requiredEnvironment();
-
-    const existingSubscription = await this.prisma.subscription.findFirst({
-      where: { userId, environment, status: { in: OPEN_SUBSCRIPTION_STATUSES } },
-      orderBy: { updatedAt: "desc" }
-    });
-    if (existingSubscription) {
-      throw new ConflictException("Un abonnement existe déjà. Utilisez le portail de facturation pour le gérer.");
-    }
-
+    await this.assertNoCurrentSubscription(userId, environment);
     const customer = await this.getOrCreateFamilyCustomer(family, environment);
-    const activeKey = `${environment}:${customer.id}`;
-    const now = new Date();
-    await this.prisma.stripeCheckoutSession.updateMany({
-      where: {
-        familyStripeCustomerId: customer.id,
-        activeKey,
-        status: StripeCheckoutSessionStatus.OPEN,
-        OR: [
-          { expiresAt: { lte: now } },
-          {
-            stripeCheckoutSessionId: null,
-            updatedAt: { lt: new Date(now.getTime() - 2 * 60 * 1000) }
-          }
-        ]
-      },
-      data: { status: StripeCheckoutSessionStatus.EXPIRED, activeKey: null }
-    });
-    const reusable = await this.findReusableCheckoutSession(customer.id, activeKey);
-    if (reusable) {
-      return reusable;
-    }
-
-    const expiresAt = new Date(Date.now() + 30 * 60 * 1000);
-    let localSession: { id: string };
-    try {
-      localSession = await this.prisma.stripeCheckoutSession.create({
-        data: {
-          familyStripeCustomerId: customer.id,
-          environment,
-          activeKey,
-          expiresAt
-        },
-        select: { id: true }
-      });
-    } catch (error) {
-      if (isPrismaUniqueError(error)) {
-        const duplicate = await this.findReusableCheckoutSession(customer.id, activeKey);
-        if (duplicate) {
-          return duplicate;
-        }
-        throw new ConflictException("Une séance de paiement est déjà en préparation. Réessayez dans un instant.");
+    let attemptedCreationId: string | null = null;
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      const local = await this.prepareLocalCheckout(userId, customer.id, environment, promotionCodeId, attemptedCreationId);
+      if (attemptedCreationId && local.id !== attemptedCreationId) {
+        // Une requête concurrente a remplacé notre séance. Ne pas poursuivre
+        // ses changements de choix en créant ou expirant une seconde séance.
+        throw new ConflictException("La séance de paiement a changé. Réessayez dans un instant.");
       }
-      throw error;
-    }
-
-    try {
-      const session = await this.stripeService.client.checkout.sessions.create(
-        {
-          mode: "subscription",
-          customer: customer.stripeCustomerId,
-          client_reference_id: customer.billingReference,
-          line_items: [{ price: this.stripeService.priceId, quantity: 1 }],
-          billing_address_collection: "required",
-          automatic_tax: { enabled: this.stripeService.taxMode === "AUTOMATIC" },
-          success_url: `${this.frontendUrl}/billing/success?session_id={CHECKOUT_SESSION_ID}`,
-          cancel_url: `${this.frontendUrl}/billing/cancel`,
-          expires_at: Math.floor(expiresAt.getTime() / 1000),
-          metadata: this.stripeMetadata(customer.billingReference),
-          subscription_data: { metadata: this.stripeMetadata(customer.billingReference) }
-        },
-        { idempotencyKey: `fab-checkout-${localSession.id}` }
-      );
+      if (!local.stripeCheckoutSessionId) {
+        attemptedCreationId = local.id;
+        await this.createStripeCheckout(local, customer, promotionCodeId);
+        continue;
+      }
+      const session = await this.retrieveCheckoutSession(local.stripeCheckoutSessionId);
+      if (session.status === "complete") {
+        await this.rejectCompletedCheckout(session, environment);
+      }
+      if (session.status === "expired") {
+        await this.closeCheckoutSession(session.id, StripeCheckoutSessionStatus.EXPIRED);
+        if (attemptedCreationId === local.id) {
+          throw new ConflictException("La séance de paiement a changé. Réessayez dans un instant.");
+        }
+        continue;
+      }
+      if (session.status !== "open") {
+        throw new ServiceUnavailableException("La séance de paiement ne peut pas être vérifiée. Réessayez dans un instant.");
+      }
+      if ((session.metadata?.familyPromotionCodeId || null) !== promotionCodeId) {
+        await this.expireCheckoutBeforeReplacement(session, environment);
+        continue;
+      }
       if (!session.url) {
         throw new ServiceUnavailableException("Stripe n'a pas retourné de lien de paiement sécurisé.");
       }
-      await this.prisma.stripeCheckoutSession.update({
-        where: { id: localSession.id },
-        data: {
-          stripeCheckoutSessionId: session.id,
-          expiresAt: fromUnixSeconds(session.expires_at) ?? expiresAt
-        }
-      });
       return { checkoutUrl: session.url };
-    } catch (error) {
-      await this.prisma.stripeCheckoutSession.update({
-        where: { id: localSession.id },
-        data: { status: StripeCheckoutSessionStatus.EXPIRED, activeKey: null }
-      });
-      throw error;
     }
+    throw new ConflictException("La séance de paiement a changé. Réessayez dans un instant.");
   }
 
   async createFamilyPortalSession(userId: string) {
@@ -459,10 +412,10 @@ export class BillingService implements OnModuleInit, OnModuleDestroy {
     switch (event.type) {
       case "checkout.session.completed": {
         const session = event.data.object as Stripe.Checkout.Session;
-        await this.closeCheckoutSession(session.id, StripeCheckoutSessionStatus.COMPLETED);
         const subscriptionId = getStripeId(session.subscription);
         if (subscriptionId) {
           await this.syncSubscriptionFromStripe(subscriptionId, environment, eventAt);
+          await this.closeCheckoutSession(session.id, StripeCheckoutSessionStatus.COMPLETED);
         }
         return;
       }
@@ -486,23 +439,9 @@ export class BillingService implements OnModuleInit, OnModuleDestroy {
         if (!subscriptionId) {
           return;
         }
-        const synced = await this.syncSubscriptionFromStripe(subscriptionId, environment, eventAt);
-        const eventIsCurrent = !synced.lastStripeEventAt || synced.lastStripeEventAt <= eventAt;
-        if (event.type === "invoice.payment_failed" && eventIsCurrent) {
-          await this.prisma.subscription.update({
-            where: { id: synced.id },
-            data: {
-              status: SubscriptionStatus.PAST_DUE,
-              paymentFailedAt: eventAt,
-              lastStripeEventAt: latestDate(synced.lastStripeEventAt, eventAt)
-            }
-          });
-        } else if (synced.status === SubscriptionStatus.ACTIVE || synced.status === SubscriptionStatus.TRIALING) {
-          await this.prisma.subscription.update({
-            where: { id: synced.id },
-            data: { paymentFailedAt: null }
-          });
-        }
+        // L'événement déclenche une lecture actuelle de Stripe; son type et sa
+        // seconde de création ne remplacent jamais le statut ainsi récupéré.
+        await this.syncSubscriptionFromStripe(subscriptionId, environment, eventAt);
         return;
       }
       default:
@@ -621,7 +560,10 @@ export class BillingService implements OnModuleInit, OnModuleDestroy {
       return existing;
     }
 
-    const billingReference = randomUUID();
+    // Même clé d'idempotence et même référence lors de premiers clics concurrents.
+    const billingReference = createHash("sha256")
+      .update(`fab-family-customer:${environment}:${family.familyProfile.id}`)
+      .digest("hex");
     const stripeCustomer = await this.stripeService.client.customers.create(
       {
         email: family.email,
@@ -631,43 +573,172 @@ export class BillingService implements OnModuleInit, OnModuleDestroy {
       },
       { idempotencyKey: `fab-family-customer-${environment}-${family.familyProfile.id}` }
     );
-    return this.prisma.familyStripeCustomer.upsert({
-      where: { familyProfileId_environment: { familyProfileId: family.familyProfile.id, environment } },
-      create: {
-        familyProfileId: family.familyProfile.id,
-        environment,
-        stripeCustomerId: stripeCustomer.id,
-        billingReference: stripeCustomer.metadata.billingReference || billingReference
-      },
-      update: {}
-    });
+    try {
+      return await this.prisma.familyStripeCustomer.upsert({
+        where: { familyProfileId_environment: { familyProfileId: family.familyProfile.id, environment } },
+        create: {
+          familyProfileId: family.familyProfile.id,
+          environment,
+          stripeCustomerId: stripeCustomer.id,
+          billingReference: stripeCustomer.metadata.billingReference || billingReference
+        },
+        update: {}
+      });
+    } catch (error) {
+      if (isPrismaUniqueError(error)) {
+        const concurrent = await this.prisma.familyStripeCustomer.findUnique({
+          where: { familyProfileId_environment: { familyProfileId: family.familyProfile.id, environment } }
+        });
+        if (concurrent) return concurrent;
+      }
+      throw error;
+    }
   }
 
-  private async findReusableCheckoutSession(customerId: string, activeKey: string) {
-    const local = await this.prisma.stripeCheckoutSession.findFirst({
-      where: {
-        familyStripeCustomerId: customerId,
-        activeKey,
-        status: StripeCheckoutSessionStatus.OPEN,
-        expiresAt: { gt: new Date() }
-      }
-    });
-    if (!local?.stripeCheckoutSessionId) {
-      return null;
+  private resolveFamilyPromotionCode(code?: string): string | null {
+    const normalized = code?.trim().toUpperCase();
+    if (!normalized) return null;
+    if (!this.stripeService.familyPromotionCodeId || normalized !== this.stripeService.familyPromotionCode) {
+      throw new BadRequestException("Ce code promotionnel n'est pas disponible pour l'abonnement famille FAB.");
     }
+    return this.stripeService.familyPromotionCodeId;
+  }
+
+  private async assertNoCurrentSubscription(
+    userId: string,
+    environment: StripeEnvironment,
+    db: Prisma.TransactionClient | PrismaService = this.prisma
+  ) {
+    const subscription = await db.subscription.findFirst({
+      where: { userId, environment, status: { in: OPEN_SUBSCRIPTION_STATUSES } },
+      orderBy: { updatedAt: "desc" }
+    });
+    if (subscription) {
+      throw new ConflictException("Un abonnement existe déjà. Utilisez le portail de facturation pour le gérer.");
+    }
+  }
+
+  private async prepareLocalCheckout(
+    userId: string,
+    customerId: string,
+    environment: StripeEnvironment,
+    promotionCodeId: string | null,
+    attemptedCreationId: string | null
+  ) {
+    const prefix = `${environment}:${customerId}`;
+    return this.prisma.$transaction(async (tx) => {
+      // Le verrou ne couvre que les accès locaux, jamais un appel réseau Stripe.
+      // Il conserve un seul slot familial même lorsque le choix promo change.
+      await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(hashtextextended(${`fab-checkout:${prefix}`}, 0))`;
+      await this.assertNoCurrentSubscription(userId, environment, tx);
+      const pending = await tx.stripeCheckoutSession.findMany({
+        where: { familyStripeCustomerId: customerId, environment, status: StripeCheckoutSessionStatus.OPEN },
+        orderBy: { createdAt: "desc" },
+        take: 2
+      });
+      if (pending.length > 1) {
+        throw new ServiceUnavailableException("Plusieurs séances de paiement doivent être vérifiées par l'équipe FAB.");
+      }
+      const local = pending[0];
+      if (attemptedCreationId && local?.id !== attemptedCreationId) {
+        throw new ConflictException("La séance de paiement a changé. Réessayez dans un instant.");
+      }
+      if (local) {
+        if (!local.stripeCheckoutSessionId) {
+          // Les anciens slots sans suffixe correspondent au choix sans promotion.
+          const originalPromotion = local.activeKey === prefix || local.activeKey === `${prefix}:NONE`
+            ? null
+            : local.activeKey?.startsWith(`${prefix}:promo_`)
+              ? local.activeKey.slice(prefix.length + 1)
+              : undefined;
+          if (originalPromotion === undefined || originalPromotion !== promotionCodeId) {
+            throw new ConflictException("Une séance de paiement est encore en préparation. Réessayez d'abord avec le même choix de code promotionnel.");
+          }
+          if (!local.expiresAt || local.expiresAt <= new Date()) {
+            throw new ServiceUnavailableException("Une séance de paiement doit être vérifiée par l'équipe FAB avant de réessayer.");
+          }
+        }
+        return local;
+      }
+      return tx.stripeCheckoutSession.create({
+        data: {
+          familyStripeCustomerId: customerId,
+          environment,
+          activeKey: `${prefix}:${promotionCodeId ?? "NONE"}`,
+          expiresAt: new Date(Math.ceil(Date.now() / 1000) * 1000 + 31 * 60 * 1000)
+        }
+      });
+    }, { maxWait: 5000, timeout: 10000 });
+  }
+
+  private async createStripeCheckout(
+    local: StripeCheckoutSession,
+    customer: { stripeCustomerId: string; billingReference: string },
+    promotionCodeId: string | null
+  ) {
     try {
-      const session = await this.stripeService.client.checkout.sessions.retrieve(local.stripeCheckoutSessionId);
-      if (session.status === "open" && session.url) {
-        return { checkoutUrl: session.url };
-      }
+      const session = await this.stripeService.client.checkout.sessions.create({
+        mode: "subscription",
+        customer: customer.stripeCustomerId,
+        client_reference_id: customer.billingReference,
+        line_items: [{ price: this.stripeService.priceId, quantity: 1 }],
+        ...(promotionCodeId ? { discounts: [{ promotion_code: promotionCodeId }] } : {}),
+        billing_address_collection: "required",
+        automatic_tax: { enabled: this.stripeService.taxMode === "AUTOMATIC" },
+        success_url: `${this.frontendUrl}/billing/success?session_id={CHECKOUT_SESSION_ID}`,
+        cancel_url: `${this.frontendUrl}/billing/cancel`,
+        expires_at: Math.floor(local.expiresAt!.getTime() / 1000),
+        metadata: {
+          ...this.stripeMetadata(customer.billingReference),
+          ...(promotionCodeId ? { familyPromotionCodeId: promotionCodeId } : {})
+        },
+        subscription_data: { metadata: this.stripeMetadata(customer.billingReference) }
+      }, { idempotencyKey: `fab-checkout-${local.id}` });
+      await this.prisma.stripeCheckoutSession.update({
+        where: { id: local.id },
+        data: {
+          stripeCheckoutSessionId: session.id,
+          expiresAt: fromUnixSeconds(session.expires_at) ?? local.expiresAt
+        }
+      });
     } catch {
-      // Le dossier local est fermé ci-dessous afin de permettre une nouvelle tentative sûre.
+      // Même un rejet 4xx peut suivre une création concurrente ou une réponse
+      // antérieure perdue. Sans ID Stripe vérifiable, le slot reste réservé.
+      throw new ServiceUnavailableException("Le paiement sécurisé n'a pas pu être préparé. Réessayez avec le même choix de code promotionnel.");
     }
-    await this.prisma.stripeCheckoutSession.update({
-      where: { id: local.id },
-      data: { status: StripeCheckoutSessionStatus.EXPIRED, activeKey: null }
-    });
-    return null;
+  }
+
+  private async retrieveCheckoutSession(sessionId: string) {
+    try {
+      return await this.stripeService.client.checkout.sessions.retrieve(sessionId);
+    } catch {
+      // Ne pas libérer un slot lorsqu'une séance peut encore être payable.
+      throw new ServiceUnavailableException("La séance de paiement ne peut pas être vérifiée. Réessayez dans un instant.");
+    }
+  }
+
+  private async rejectCompletedCheckout(session: Stripe.Checkout.Session, environment: StripeEnvironment): Promise<never> {
+    const subscriptionId = getStripeId(session.subscription);
+    if (subscriptionId) {
+      await this.syncSubscriptionFromStripe(subscriptionId, environment, new Date());
+      await this.closeCheckoutSession(session.id, StripeCheckoutSessionStatus.COMPLETED);
+    }
+    throw new ConflictException("Ce paiement est déjà terminé. Consultez votre abonnement avant de réessayer.");
+  }
+
+  private async expireCheckoutBeforeReplacement(session: Stripe.Checkout.Session, environment: StripeEnvironment) {
+    let current: Stripe.Checkout.Session;
+    try {
+      current = await this.stripeService.client.checkout.sessions.expire(session.id);
+    } catch {
+      // Une expiration peut avoir réussi malgré une réponse réseau perdue.
+      current = await this.retrieveCheckoutSession(session.id);
+    }
+    if (current.status === "complete") await this.rejectCompletedCheckout(current, environment);
+    if (current.status !== "expired") {
+      throw new ServiceUnavailableException("Le précédent paiement n'a pas pu être fermé. Réessayez dans un instant.");
+    }
+    await this.closeCheckoutSession(session.id, StripeCheckoutSessionStatus.EXPIRED);
   }
 
   private async closeCheckoutSession(stripeSessionId: string, status: StripeCheckoutSessionStatus) {

@@ -25,6 +25,41 @@ Checkout réel.
 Le démarrage de l'API vérifie que la clé et le prix appartiennent au mode test,
 et que le prix est actif, mensuel et en CAD. Une incohérence empêche le démarrage.
 
+## Code promotionnel réservé à FAB
+
+Configurer facultativement les deux variables serveur suivantes, ensemble :
+
+```env
+STRIPE_FAMILY_PROMOTION_CODE=CODE_REMIS_AUX_FAMILLES
+STRIPE_FAMILY_PROMOTION_CODE_ID=promo_IDENTIFIANT_DU_MEME_MODE
+```
+
+La famille doit connaître et saisir le code dans FAB. Le code configuré et son
+identifiant ne sont pas exposés par l'offre publique ni ajoutés au JavaScript du
+navigateur. Le serveur vérifie le texte saisi, sans tenir compte de la casse ni
+des espaces autour, puis applique uniquement cet identifiant promotionnel au
+Checkout. Un code incorrect est refusé avant la création d'une séance Stripe.
+Les autres promotions du compte Stripe partagé ne sont pas proposées.
+
+Créer le rabais dans Stripe pour le seul produit famille FAB, en CAD et avec
+une durée permanente si le rabais est dû chaque mois. Utiliser le code et
+l'identifiant du mode test pour les essais, puis leurs équivalents du mode réel
+lors de la préparation LIVE. Les deux valeurs vides désactivent la saisie du code.
+Cette intégration utilise les permissions Checkout existantes; elle ne crée ni
+ne modifie les coupons du compte.
+
+Deux ouvertures du même Checkout réutilisent la séance en cours. Si le choix du
+code change, l'ancienne séance doit être expirée chez Stripe avant d'en créer une
+autre. Un paiement déjà terminé ou une réponse réseau ambiguë doit bloquer le
+remplacement pour éviter deux paiements concurrents.
+
+Le tarif commercial confirmé le 11 décembre 2026 est de 59,99 CAD par mois,
+**plus taxes**, ou 49,99 CAD par mois **plus taxes** avec le rabais de 10 CAD.
+Configurer un prix exclusif de taxes. Les essais sans Stripe Tax peuvent rester
+en `STRIPE_TAX_MODE=DISABLED`; cela ne valide pas la collecte fiscale du mode réel.
+Garder `STRIPE_TAX_MODE=UNCONFIRMED` et les paiements réels fermés tant que la
+configuration fiscale Stripe n'est pas vérifiée.
+
 ## Acheminer les webhooks locaux
 
 Après connexion avec Stripe CLI :
@@ -58,7 +93,14 @@ En mode `TEST`, seule une famille marquée « Test interne » peut payer. En mod
 - premier renouvellement échoué : passage immédiat en retard et blocage premium;
 - facture régularisée : réactivation après `invoice.paid`;
 - événements rejoués ou reçus dans le désordre sans double effet;
+- ancien échec livré après une facture payée, y compris avec la même seconde de
+  création : un abonnement que Stripe confirme actif doit conserver son accès;
+- code connu accepté, code incorrect refusé, absence de code au tarif normal,
+  changement ou retrait du code avec fermeture de l'ancienne séance;
 - simulations de renouvellement avec une horloge de test Stripe.
+
+L'état actuel de l'abonnement relu auprès de Stripe fait autorité. Le type ou
+l'horodatage d'une ancienne facture ne doit pas remplacer cet état par PAST_DUE.
 
 Les numéros de carte et scénarios maintenus par Stripe sont disponibles dans la
 [documentation de test](https://docs.stripe.com/testing). Les horloges de test sont

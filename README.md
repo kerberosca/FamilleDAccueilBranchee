@@ -99,6 +99,15 @@ La facturation est fermée par défaut (`STRIPE_BILLING_MODE=DISABLED` et
 toujours bloqués. Le webhook utilise le corps HTTP brut, valide obligatoirement la
 signature Stripe et reste actif lorsque seul l'interrupteur des nouveaux checkouts est fermé.
 
+Le webhook relit l'abonnement auprès de Stripe avant de synchroniser les droits.
+Un ancien événement d'échec ne doit pas suspendre un abonnement que Stripe confirme actif,
+même si les événements ont le même horodatage à la seconde.
+
 L'offre doit être un prix Stripe actif, mensuel et en dollars canadiens. Le montant affiché
 par FAB est lu depuis Stripe. Les anciens abonnements locaux sont classés `LEGACY` et ne
 donnent jamais accès automatiquement aux fonctions premium.
+
+Le champ facultatif de code promotionnel utilise uniquement le code et l'identifiant
+`promo_` configurés côté serveur via `STRIPE_FAMILY_PROMOTION_CODE` et
+`STRIPE_FAMILY_PROMOTION_CODE_ID`. La famille doit connaître le code; il n'est pas publié
+par FAB. Voir `docs/STRIPE_SANDBOX.md` pour la configuration et les essais.

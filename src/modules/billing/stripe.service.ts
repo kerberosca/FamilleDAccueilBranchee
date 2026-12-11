@@ -13,6 +13,8 @@ export class StripeService {
   readonly taxMode: StripeTaxMode;
   readonly priceId: string;
   readonly webhookSecret: string;
+  readonly familyPromotionCode: string;
+  readonly familyPromotionCodeId: string;
 
   constructor(configService: ConfigService) {
     this.mode = configService.get<StripeBillingMode>("STRIPE_BILLING_MODE", "DISABLED");
@@ -20,6 +22,8 @@ export class StripeService {
     this.taxMode = configService.get<StripeTaxMode>("STRIPE_TAX_MODE", "UNCONFIRMED");
     this.priceId = (configService.get<string>("STRIPE_FAMILY_SUBSCRIPTION_PRICE_ID", "") ?? "").trim();
     this.webhookSecret = (configService.get<string>("STRIPE_WEBHOOK_SECRET", "") ?? "").trim();
+    this.familyPromotionCode = (configService.get<string>("STRIPE_FAMILY_PROMOTION_CODE", "") ?? "").trim().toUpperCase();
+    this.familyPromotionCodeId = (configService.get<string>("STRIPE_FAMILY_PROMOTION_CODE_ID", "") ?? "").trim();
 
     const apiKey = (configService.get<string>("STRIPE_SECRET_KEY", "") ?? "").trim();
     if (this.mode === "DISABLED") {
@@ -52,6 +56,12 @@ export class StripeService {
     }
     if (!this.webhookSecret.startsWith("whsec_")) {
       throw new Error("STRIPE_WEBHOOK_SECRET est requis quand Stripe est activé.");
+    }
+    if (Boolean(this.familyPromotionCode) !== Boolean(this.familyPromotionCodeId)) {
+      throw new Error("STRIPE_FAMILY_PROMOTION_CODE et STRIPE_FAMILY_PROMOTION_CODE_ID doivent être configurés ensemble.");
+    }
+    if (this.familyPromotionCode.length > 64 || (this.familyPromotionCodeId && !/^promo_[A-Za-z0-9]+$/.test(this.familyPromotionCodeId))) {
+      throw new Error("La configuration de la promotion familiale Stripe est invalide.");
     }
   }
 }
