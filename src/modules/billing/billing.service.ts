@@ -685,6 +685,7 @@ export class BillingService implements OnModuleInit, OnModuleDestroy {
         ...(promotionCodeId ? { discounts: [{ promotion_code: promotionCodeId }] } : {}),
         billing_address_collection: "required",
         automatic_tax: { enabled: this.stripeService.taxMode === "AUTOMATIC" },
+        ...(this.stripeService.taxMode === "AUTOMATIC" ? { customer_update: { address: "auto" as const } } : {}),
         success_url: `${this.frontendUrl}/billing/success?session_id={CHECKOUT_SESSION_ID}`,
         cancel_url: `${this.frontendUrl}/billing/cancel`,
         expires_at: Math.floor(local.expiresAt!.getTime() / 1000),

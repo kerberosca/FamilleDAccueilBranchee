@@ -42,6 +42,7 @@ describe("Smoke e2e", () => {
   let stripeCheckoutCounter = 0;
   const stripeSessions = new Map<string, Stripe.Checkout.Session>();
   const stripeSessionKeys = new Map<string, string>();
+  const stripeSessionParams = new Map<string, string>();
   const stripeCustomerKeys = new Map<string, { params: string; customer: { id: string; metadata: Stripe.MetadataParam } }>();
   const familyPromotionCode = "FAB_PRIVATE_TEST";
   const familyPromotionCodeId = "promo_familytest";
@@ -71,7 +72,12 @@ describe("Smoke e2e", () => {
   });
   const createStripeSessionFixture = async (params: Stripe.Checkout.SessionCreateParams, options?: Stripe.RequestOptions) => {
     const existingId = options?.idempotencyKey ? stripeSessionKeys.get(options.idempotencyKey) : undefined;
-    if (existingId) return checkoutSnapshot(stripeSessions.get(existingId)!);
+    if (existingId) {
+      if (stripeSessionParams.get(options!.idempotencyKey!) !== JSON.stringify(params)) {
+        throw new Stripe.errors.StripeIdempotencyError({ message: "Idempotency parameters changed" });
+      }
+      return checkoutSnapshot(stripeSessions.get(existingId)!);
+    }
     const number = ++stripeCheckoutCounter;
     const session = {
       url: `https://stripe.local/checkout/session-${number}`,
@@ -83,7 +89,10 @@ describe("Smoke e2e", () => {
       expires_at: params.expires_at ?? Math.floor(Date.now() / 1000) + 1800
     } as unknown as Stripe.Checkout.Session;
     stripeSessions.set(session.id, session);
-    if (options?.idempotencyKey) stripeSessionKeys.set(options.idempotencyKey, session.id);
+    if (options?.idempotencyKey) {
+      stripeSessionKeys.set(options.idempotencyKey, session.id);
+      stripeSessionParams.set(options.idempotencyKey, JSON.stringify(params));
+    }
     return checkoutSnapshot(session);
   };
   const stripeCreateSessionMock = jest.fn(createStripeSessionFixture);
@@ -1269,6 +1278,26 @@ describe("Smoke e2e", () => {
     expect(resourceCheckout.body.message).toContain("gratuite");
   });
 
+  it.each(["AUTOMATIC", "DISABLED"] as const)("prépare le premier Checkout avec taxe %s pour un client créé sans adresse", async (taxMode) => {
+    const configuredTax = jest.replaceProperty(app.get(StripeService), "taxMode", taxMode);
+    try {
+      const { family, checkout } = await checkoutFamily(`tax-${taxMode.toLowerCase()}`);
+      const customerCalls = stripeCreateCustomerMock.mock.calls.length;
+      const checkoutCalls = stripeCreateSessionMock.mock.calls.length;
+      await checkout().expect(201);
+      expect(stripeCreateCustomerMock.mock.calls[customerCalls][0]).toMatchObject({ email: family.email });
+      expect(stripeCreateCustomerMock.mock.calls[customerCalls][0].address).toBeUndefined();
+      const params = stripeCreateSessionMock.mock.calls[checkoutCalls][0];
+      expect(params.customer).toEqual(expect.any(String));
+      expect(params.billing_address_collection).toBe("required");
+      expect(params.automatic_tax).toEqual({ enabled: taxMode === "AUTOMATIC" });
+      if (taxMode === "AUTOMATIC") expect(params.customer_update).toEqual({ address: "auto" });
+      else expect(params.customer_update).toBeUndefined();
+    } finally {
+      configuredTax.restore();
+    }
+  });
+
   it("refuse les codes inconnus et les champs Checkout non autorisés avant tout appel de création Stripe", async () => {
     const { checkout } = await checkoutFamily("promotion-invalid");
     const customerCalls = stripeCreateCustomerMock.mock.calls.length;
@@ -1365,6 +1394,33 @@ describe("Smoke e2e", () => {
     await checkout({ promotionCode: familyPromotionCode }).expect(201);
     expect(stripeCreateSessionMock.mock.calls[calls][1]?.idempotencyKey).toBe(stripeCreateSessionMock.mock.calls[calls + 1][1]?.idempotencyKey);
     expect(stripeCreateSessionMock.mock.calls[calls][0]).toEqual(stripeCreateSessionMock.mock.calls[calls + 1][0]);
+    expect(stripeCreateSessionMock.mock.calls[calls][0].customer_update).toEqual({ address: "auto" });
+    expect(openRemoteSessions(customer.stripeCustomerId)).toHaveLength(1);
+    expect(await prisma.stripeCheckoutSession.count({ where: { familyStripeCustomerId: customer.id } })).toBe(1);
+  });
+
+  it("ne crée pas une seconde séance si la configuration fiscale change après une création ambiguë", async () => {
+    const { family, checkout } = await checkoutFamily("tax-changed-after-network");
+    const calls = stripeCreateSessionMock.mock.calls.length;
+    stripeCreateSessionMock.mockImplementationOnce(async (params, options) => {
+      await createStripeSessionFixture(params, options);
+      throw new Error("Réponse de création perdue");
+    });
+    await checkout({ promotionCode: familyPromotionCode }).expect(503);
+    const configuredTax = jest.replaceProperty(app.get(StripeService), "taxMode", "DISABLED");
+    try {
+      await checkout({ promotionCode: familyPromotionCode }).expect(503);
+      expect(stripeCreateSessionMock.mock.calls[calls + 1][0].automatic_tax).toEqual({ enabled: false });
+      expect(stripeCreateSessionMock.mock.calls[calls + 1][0].customer_update).toBeUndefined();
+      expect(stripeCreateSessionMock.mock.calls[calls + 1][1]?.idempotencyKey).toBe(stripeCreateSessionMock.mock.calls[calls][1]?.idempotencyKey);
+    } finally {
+      configuredTax.restore();
+    }
+    await checkout({ promotionCode: familyPromotionCode }).expect(201);
+    expect(stripeCreateSessionMock.mock.calls[calls + 2][0]).toEqual(stripeCreateSessionMock.mock.calls[calls][0]);
+    const customer = await prisma.familyStripeCustomer.findUniqueOrThrow({
+      where: { familyProfileId_environment: { familyProfileId: family.familyProfile!.id, environment: StripeEnvironment.TEST } }
+    });
     expect(openRemoteSessions(customer.stripeCustomerId)).toHaveLength(1);
     expect(await prisma.stripeCheckoutSession.count({ where: { familyStripeCustomerId: customer.id } })).toBe(1);
   });

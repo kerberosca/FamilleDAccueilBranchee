@@ -22,6 +22,12 @@ Si Stripe Tax n'est pas configuré dans la sandbox, utiliser temporairement
 `STRIPE_TAX_MODE=DISABLED`. En production, `UNCONFIRMED` bloque toujours le
 Checkout réel.
 
+Avec `STRIPE_TAX_MODE=AUTOMATIC`, FAB demande une adresse de facturation dans
+Checkout et l'enregistre sur son client Stripe avec `customer_update.address=auto`.
+Stripe utilise cette adresse pour déterminer le lieu d'imposition. Cette option
+est nécessaire dès le premier Checkout lorsque le client Stripe n'a pas encore
+d'adresse; les modes sans calcul automatique gardent leur comportement existant.
+
 Le démarrage de l'API vérifie que la clé et le prix appartiennent au mode test,
 et que le prix est actif, mensuel et en CAD. Une incohérence empêche le démarrage.
 
