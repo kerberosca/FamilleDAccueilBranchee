@@ -70,6 +70,22 @@ enum StripeCheckoutSessionStatus {
   EXPIRED
 }
 
+enum FamilyBillingNotificationType {
+  PAYMENT_RECEIPT
+  PAYMENT_FAILED
+  CANCELLATION_SCHEDULED
+  SUBSCRIPTION_CANCELED
+  REFUND_RECEIPT
+}
+
+enum FamilyBillingNotificationStatus {
+  PENDING
+  PROCESSING
+  SENT
+  SUPPRESSED
+  FAILED
+}
+
 enum AllyType {
   MENAGE
   GARDIENS
@@ -148,6 +164,7 @@ model User {
   adminAuditLogs         AdminAuditLog[]         @relation("AdminActor")
   passwordResetTokens    PasswordResetToken[]
   emailVerificationToken EmailVerificationToken?
+  billingNotifications   FamilyBillingNotification[]
 
   sentMessages Message[] @relation("MessageSender")
 }
@@ -389,6 +406,7 @@ model FamilyStripeCustomer {
   familyProfile    FamilyProfile           @relation(fields: [familyProfileId], references: [id], onDelete: Cascade)
   subscriptions    Subscription[]
   checkoutSessions StripeCheckoutSession[]
+  notifications    FamilyBillingNotification[]
 
   @@unique([familyProfileId, environment])
   @@index([environment])
@@ -425,6 +443,54 @@ model StripeWebhookEvent {
 
   @@index([status, receivedAt])
   @@index([environment, eventCreatedAt])
+}
+
+// Transactional delivery queue. Payloads and delivery snapshots stay private in the database.
+model FamilyBillingNotification {
+  id                     String                          @id @default(cuid())
+  userId                 String
+  familyStripeCustomerId String
+  environment            StripeEnvironment
+  type                   FamilyBillingNotificationType
+  dedupeKey              String
+  stripeObjectId         String
+  stripeSubscriptionId   String
+  sourceEventAt          DateTime
+  payload                Json
+  deliverySnapshot       Json?
+  status                 FamilyBillingNotificationStatus @default(PENDING)
+  attempts               Int                             @default(0)
+  nextAttemptAt          DateTime                        @default(now())
+  expiresAt              DateTime
+  lockedAt               DateTime?
+  lockToken              String?
+  sentAt                 DateTime?
+  providerMessageId      String?
+  lastErrorCode          String?
+  suppressedReason       String?
+  createdAt              DateTime                        @default(now())
+  updatedAt              DateTime                        @updatedAt
+
+  user                 User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+  familyStripeCustomer FamilyStripeCustomer @relation(fields: [familyStripeCustomerId], references: [id], onDelete: Cascade)
+
+  @@unique([environment, type, dedupeKey])
+  @@index([status, nextAttemptAt])
+  @@index([status, lockedAt])
+  @@index([userId, createdAt])
+}
+
+// Minimal ordering tombstone, including refunds whose FAB ownership is not yet known.
+// It never contains a recipient, invoice URL, payment intent or customer details.
+model FamilyBillingRefundState {
+  environment    StripeEnvironment
+  stripeRefundId String
+  status         String
+  sourceEventAt  DateTime
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@id([environment, stripeRefundId])
 }
 
 model Conversation {

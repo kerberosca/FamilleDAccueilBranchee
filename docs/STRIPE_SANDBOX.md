@@ -124,5 +124,46 @@ décrites dans la [documentation Billing](https://docs.stripe.com/billing/testin
    avec `STRIPE_CHECKOUT_ENABLED=true`.
 5. Surveiller la première souscription réelle et sa réception webhook.
 
+## Courriels financiers réservés aux familles FAB
+
+Les réglages de courriels du compte Stripe sont partagés avec Forméduc. Ne pas
+les modifier pour activer FAB. L'API FAB utilise son service Resend existant,
+avec son expéditeur `EMAIL_FROM`, pour les reçus de paiement, avis d'échec,
+annulations programmées ou effectives et remboursements confirmés. Le courriel
+contient le lien de la facture officielle Stripe; le PDF reste disponible sur
+cette page et dans le portail client.
+
+Garder `FAMILY_BILLING_EMAILS_ENABLED=false` jusqu'aux vérifications. La clé
+dédiée FAB nécessite six ressources : Checkout Sessions, Customer Portal,
+Customers et Subscriptions en écriture, Prices et Invoices en lecture. La
+lecture Invoices couvre également Invoice Payments pour rattacher un
+remboursement à sa facture, puis au prix, à l'abonnement et à la famille FAB.
+Aucun droit d'écriture sur les factures, remboursements ou courriels globaux
+n'est utilisé.
+
+Sur la seule destination webhook FAB, conserver les sept événements existants
+et ajouter `refund.created` et `refund.updated` (neuf événements au total).
+N'envoyer un reçu de remboursement que si son paiement est associé sans
+ambiguïté à une seule facture FAB payée. Les paiements répartis sur plusieurs
+factures ou sans lien vérifiable ne déclenchent pas de courriel automatique.
+
+L'outbox déduplique durablement par environnement et objet métier. Le worker
+revérifie la facture, l'abonnement, le destinataire FAB vérifié et les avis
+devenus obsolètes avant l'envoi. Il fige le contenu et l'expéditeur au premier
+essai et utilise la même clé Resend à chaque reprise. Les reprises cessent au
+plus tard 23 heures après la mise en file, avant l'expiration de la garantie
+d'idempotence du fournisseur. Les états `FAILED` demandent une vérification;
+ne pas remettre aveuglément un ancien envoi ambigu en attente.
+
+Les états `SENT` attestent l'acceptation par le fournisseur, pas la réception
+dans la boîte du destinataire. Une simulation ne devient jamais `SENT`.
+En TEST, seuls les profils internes et les modes de courriel `log` ou
+`allowlist` sont admis. En LIVE, les profils de test sont toujours exclus.
+
+Appliquer la migration additive avant la nouvelle API, après sauvegarde
+GestionVPS validée. Ensuite activer le seul flag FAB sur le VPS et recréer
+l'API en conservant `STRIPE_CHECKOUT_ENABLED=false` pendant les vérifications.
+Les paramètres et envois WordPress/Forméduc restent inchangés.
+
 L'arrêt d'urgence remet seulement `STRIPE_CHECKOUT_ENABLED=false`. Les webhooks,
 le portail et les abonnements déjà payés continuent alors de fonctionner.

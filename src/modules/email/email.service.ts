@@ -8,6 +8,10 @@ export type SendMailOptions = {
   html: string;
   /** Optionnel : expéditeur (sinon EMAIL_FROM) */
   from?: string;
+  /** Clé stable pour reprendre un envoi sans créer de doublon chez Resend. */
+  idempotencyKey?: string;
+  /** Les courriels financiers ne doivent pas écrire leur contenu ou destinataire dans les logs. */
+  sensitive?: boolean;
 };
 
 export type SendMailResult = {
@@ -57,36 +61,55 @@ export class EmailService {
    * Envoie un email. Si Resend n'est pas configuré, log le contenu et retourne sans erreur.
    */
   async send(options: SendMailOptions): Promise<SendMailResult> {
-    const { to, subject, html, from } = options;
+    const { to, subject, html, from, idempotencyKey, sensitive = false } = options;
     const fromAddress = from ?? this.from;
+
+    if (idempotencyKey && !/^[\x21-\x7E]{1,256}$/.test(idempotencyKey)) {
+      return { ok: false, delivered: false, error: "email_idempotency_key_invalid" };
+    }
 
     const normalizedTo = to.trim().toLowerCase();
     const blockedByMode =
       this.deliveryMode === "log" ||
       (this.deliveryMode === "allowlist" && !this.allowlist.has(normalizedTo));
+    if (sensitive && this.deliveryMode === "live" && !this.resend) {
+      this.logger.warn("Service d'envoi des courriels financiers non configuré.");
+      return { ok: false, delivered: false, error: "email_provider_not_configured" };
+    }
     if (!this.resend || blockedByMode) {
       const reason = !this.resend ? "pas de clé" : `mode ${this.deliveryMode}`;
-      this.logger.log(`[Email simulé - ${reason}] to=${to} subject=${subject}`);
-      this.logger.debug(html);
+      if (sensitive) {
+        this.logger.log(`Courriel financier non envoyé : ${reason}.`);
+      } else {
+        this.logger.log(`[Email simulé - ${reason}] to=${to} subject=${subject}`);
+        this.logger.debug(html);
+      }
       return { ok: true, delivered: false };
     }
 
     try {
-      const { data, error } = await this.resend.emails.send({
+      const payload = {
         from: fromAddress,
         to: [to],
         subject,
         html
-      });
+      };
+      const { data, error } = idempotencyKey
+        ? await this.resend.emails.send(payload, { idempotencyKey })
+        : await this.resend.emails.send(payload);
       if (error) {
-        this.logger.warn(`Envoi email échoué: ${error.message} (to=${to})`);
-        return { ok: false, error: error.message, delivered: false };
+        const message = sensitive ? "email_provider_rejected" : error.message;
+        this.logger.warn(sensitive ? "Envoi du courriel financier refusé par le fournisseur." : `Envoi email échoué: ${error.message} (to=${to})`);
+        return { ok: false, error: message, delivered: false };
       }
-      this.logger.log(`Email envoyé: ${data?.id} -> ${to}`);
+      if (sensitive && !data?.id) {
+        return { ok: false, delivered: false, error: "email_provider_response_invalid" };
+      }
+      this.logger.log(sensitive ? "Courriel financier accepté par le fournisseur." : `Email envoyé: ${data?.id} -> ${to}`);
       return { ok: true, messageId: data?.id, delivered: true };
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      this.logger.warn(`Envoi email exception: ${message} (to=${to})`);
+      const message = sensitive ? "email_provider_exception" : err instanceof Error ? err.message : String(err);
+      this.logger.warn(sensitive ? "Erreur lors de l'envoi du courriel financier." : `Envoi email exception: ${message} (to=${to})`);
       return { ok: false, error: message, delivered: false };
     }
   }

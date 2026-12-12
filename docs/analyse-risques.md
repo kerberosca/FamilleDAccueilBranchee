@@ -81,6 +81,21 @@ Document d’analyse des risques pour l’application FAB (Famille d’accueil b
 
 Ce document peut être complété (nouvelles fonctionnalités, incidents) et relu à chaque release majeure ou incident.
 
+## Courriels de facturation famille
+
+- Les bascules de courriels du compte Stripe Forméduc ne sont pas utilisées.
+  Les envois partent du service FAB et exigent un rattachement exact à sa
+  famille, son environnement, son prix et sa facture, avec destinataire vérifié.
+- Une file durable et une clé d'idempotence fournisseur évitent les doublons.
+  Le contenu est figé; une adresse modifiée, un événement obsolète ou un
+  remboursement ambigu supprime l'envoi. Les reprises expirent après 23 heures.
+- La migration ajoute deux tables et des index; le retour à l'image précédente
+  conserve ces tables sans supprimer de données existantes. L'activation est
+  contrôlée par `FAMILY_BILLING_EMAILS_ENABLED`, fermé par défaut.
+- Les journaux d'envoi ne contiennent ni destinataire, contenu, lien de facture
+  ni réponse brute du fournisseur. L'outbox privée contient le minimum nécessaire
+  aux reprises et n'est jamais renvoyée par une route publique.
+
 ## 6. Infolettre FAB via l’API Cyberimpact
 
 | Risque | Mesure et limite |

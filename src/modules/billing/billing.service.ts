@@ -24,6 +24,7 @@ import { createHash } from "crypto";
 import Stripe from "stripe";
 import { PrismaService } from "../../prisma/prisma.service";
 import { StripeService } from "./stripe.service";
+import { BillingNotificationService } from "./billing-notification.service";
 
 const OPEN_SUBSCRIPTION_STATUSES: SubscriptionStatus[] = [
   SubscriptionStatus.INCOMPLETE,
@@ -45,7 +46,8 @@ export class BillingService implements OnModuleInit, OnModuleDestroy {
   constructor(
     private readonly prisma: PrismaService,
     private readonly configService: ConfigService,
-    private readonly stripeService: StripeService
+    private readonly stripeService: StripeService,
+    private readonly billingNotifications: BillingNotificationService
   ) {
     this.frontendUrl = this.configService.get<string>("APP_FRONTEND_URL", "http://localhost:5173");
     this.reconciliationIntervalMs = Number(
@@ -430,6 +432,7 @@ export class BillingService implements OnModuleInit, OnModuleDestroy {
         const subscription = event.data.object as Stripe.Subscription;
         const authoritative = await this.stripeService.client.subscriptions.retrieve(subscription.id);
         await this.persistStripeSubscription(authoritative, environment, eventAt);
+        await this.billingNotifications.enqueueCancellation(authoritative, environment, eventAt);
         return;
       }
       case "invoice.paid":
@@ -441,7 +444,14 @@ export class BillingService implements OnModuleInit, OnModuleDestroy {
         }
         // L'événement déclenche une lecture actuelle de Stripe; son type et sa
         // seconde de création ne remplacent jamais le statut ainsi récupéré.
-        await this.syncSubscriptionFromStripe(subscriptionId, environment, eventAt);
+        const authoritative = await this.stripeService.client.subscriptions.retrieve(subscriptionId);
+        await this.persistStripeSubscription(authoritative, environment, eventAt);
+        await this.billingNotifications.enqueueInvoice(invoice, authoritative, environment, eventAt, event.type === "invoice.payment_failed");
+        return;
+      }
+      case "refund.created":
+      case "refund.updated": {
+        await this.billingNotifications.enqueueRefund(event.data.object as Stripe.Refund, environment, eventAt);
         return;
       }
       default:
@@ -509,7 +519,12 @@ export class BillingService implements OnModuleInit, OnModuleDestroy {
       stripePriceId: this.stripeService.priceId,
       currentPeriodStart: fromUnixSeconds(expectedItem.current_period_start),
       currentPeriodEnd: fromUnixSeconds(expectedItem.current_period_end),
-      cancelAtPeriodEnd: stripeSubscription.cancel_at_period_end,
+      // Flexible billing may express a scheduled cancellation solely as cancel_at.
+      cancelAtPeriodEnd: stripeSubscription.cancel_at_period_end || (
+        stripeSubscription.status !== "canceled" &&
+        Number.isSafeInteger(stripeSubscription.cancel_at) &&
+        stripeSubscription.cancel_at! * 1000 > Date.now()
+      ),
       canceledAt: fromUnixSeconds(stripeSubscription.canceled_at),
       paymentFailedAt:
         mappedStatus === SubscriptionStatus.PAST_DUE ? existing?.paymentFailedAt ?? eventAt : null,

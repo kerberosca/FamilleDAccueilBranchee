@@ -40,6 +40,7 @@ const isProduction = process.env.NODE_ENV === "production";
         ADMIN_PASSWORD: Joi.string().min(8).required(),
         STRIPE_BILLING_MODE: Joi.string().valid("DISABLED", "TEST", "LIVE").default("DISABLED"),
         STRIPE_CHECKOUT_ENABLED: Joi.string().valid("true", "false").default("false"),
+        FAMILY_BILLING_EMAILS_ENABLED: Joi.string().valid("true", "false").default("false"),
         STRIPE_TAX_MODE: Joi.string().valid("UNCONFIRMED", "AUTOMATIC", "DISABLED").default("UNCONFIRMED"),
         STRIPE_SECRET_KEY: Joi.string().allow("").optional(),
         STRIPE_FAMILY_SUBSCRIPTION_PRICE_ID: Joi.string().allow("").optional(),

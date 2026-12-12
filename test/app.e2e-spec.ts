@@ -1953,6 +1953,24 @@ describe("Smoke e2e", () => {
       prisma.subscription.findUnique({ where: { stripeSubscriptionId: "sub_cancellation_cycle" } })
     ).resolves.toMatchObject({ status: SubscriptionStatus.ACTIVE, cancelAtPeriodEnd: true });
 
+    // Flexible Billing exposes the absolute cancellation date with the legacy boolean false.
+    stripeSubscriptionRetrieveMock.mockImplementationOnce(async (id: string) =>
+      stripeSubscriptionFixture(id, {
+        customerId: customer.stripeCustomerId,
+        billingReference: customer.billingReference,
+        status: "active",
+        cancelAtPeriodEnd: false,
+        cancelAt: periodEnd,
+        currentPeriodEnd: periodEnd
+      })
+    );
+    await sendSignedStripeEvent("evt_subscription_cancel_flexible", "customer.subscription.updated", {
+      id: "sub_cancellation_cycle", object: "subscription", livemode: false
+    });
+    await expect(
+      prisma.subscription.findUnique({ where: { stripeSubscriptionId: "sub_cancellation_cycle" } })
+    ).resolves.toMatchObject({ status: SubscriptionStatus.ACTIVE, cancelAtPeriodEnd: true });
+
     stripeSubscriptionRetrieveMock.mockImplementationOnce(async (id: string) =>
       stripeSubscriptionFixture(id, {
         customerId: customer.stripeCustomerId,
@@ -4643,6 +4661,7 @@ function stripeSubscriptionFixture(
     status?: Stripe.Subscription.Status;
     canceledAt?: number | null;
     cancelAtPeriodEnd?: boolean;
+    cancelAt?: number | null;
     currentPeriodEnd?: number;
     priceId?: string;
   } = {}
@@ -4655,6 +4674,7 @@ function stripeSubscriptionFixture(
     status: overrides.status ?? "active",
     metadata: overrides.billingReference ? { billingReference: overrides.billingReference } : {},
     cancel_at_period_end: overrides.cancelAtPeriodEnd ?? false,
+    cancel_at: overrides.cancelAt ?? null,
     canceled_at: overrides.canceledAt ?? null,
     items: {
       object: "list",
