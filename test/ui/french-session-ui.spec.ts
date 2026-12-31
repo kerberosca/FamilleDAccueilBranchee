@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-const API_ROOT = "http://127.0.0.1:3000/api/v1";
+const API_ROOT = "**/api/v1";
 
 test("explique en français qu'une session a expiré", async ({ page }) => {
   await page.route(`${API_ROOT}/auth/refresh`, (route) =>

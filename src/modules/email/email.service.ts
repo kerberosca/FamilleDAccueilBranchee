@@ -1,6 +1,7 @@
 import { Injectable, Logger } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { Resend } from "resend";
+import { logoAttachment, logoCid } from "./email-logo";
 
 export type SendMailOptions = {
   to: string;
@@ -54,7 +55,7 @@ export class EmailService {
   }
 
   /**
-   * Envoie un email. Si Resend n'est pas configuré, log le contenu et retourne sans erreur.
+   * Envoie un email. Ne pas journaliser les liens privés, même en simulation.
    */
   async send(options: SendMailOptions): Promise<SendMailResult> {
     const { to, subject, html, from } = options;
@@ -66,8 +67,7 @@ export class EmailService {
       (this.deliveryMode === "allowlist" && !this.allowlist.has(normalizedTo));
     if (!this.resend || blockedByMode) {
       const reason = !this.resend ? "pas de clé" : `mode ${this.deliveryMode}`;
-      this.logger.log(`[Email simulé - ${reason}] to=${to} subject=${subject}`);
-      this.logger.debug(html);
+      this.logger.log(`Courriel simulé (${reason}).`);
       return { ok: true, delivered: false };
     }
 
@@ -76,6 +76,7 @@ export class EmailService {
         from: fromAddress,
         to: [to],
         subject,
+        ...(html.includes('src="' + logoCid + '"') && { attachments: [logoAttachment()] }),
         html
       });
       if (error) {

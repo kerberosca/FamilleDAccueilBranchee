@@ -153,6 +153,8 @@ function LiveFamilyBillingCard({ compact }: { compact: boolean }) {
         <p className="text-sm text-slate-300">
           Offre mensuelle : <strong className="text-white">{formatMoney(offer.amount, offer.currency)} / mois</strong>
           {offer.taxes === "AUTOMATIC" ? ", taxes calculées au paiement" : ""}.
+          {" "}Renouvellement automatique chaque mois. Vous pouvez annuler depuis le portail de facturation;
+          l'accès est conservé jusqu'à la fin de la période payée.
         </p>
       ) : null}
 

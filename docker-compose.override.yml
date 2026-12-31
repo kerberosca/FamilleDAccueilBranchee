@@ -1,25 +1,32 @@
 services:
   api:
+    ports: !override
+      - "127.0.0.1:3006:3000"
     environment:
       CHOKIDAR_USEPOLLING: "true"
       WATCHPACK_POLLING: "true"
-    command: >
-      sh -c "
-      if [ ! -d node_modules/@nestjs ]; then
-        npm install --legacy-peer-deps;
-      fi;
-      npm run prisma:generate;
-      npx prisma migrate deploy;
-      npm run start:dev
-      "
+      PORT: "3000"
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-famille_accueil}?schema=public
+      CORS_ORIGINS: http://localhost:3002,http://127.0.0.1:3002
+      APP_FRONTEND_URL: http://localhost:3002
+      STRIPE_BILLING_MODE: DISABLED
+      STRIPE_CHECKOUT_ENABLED: "false"
+      N8N_ALLY_WEBHOOK_URL: ""
+    command:
+      - sh
+      - -c
+      - npm ci --legacy-peer-deps && npm run prisma:generate && npx prisma migrate deploy && exec npm run start:dev
   frontend:
+    ports: !override
+      - "127.0.0.1:3002:3002"
     environment:
       CHOKIDAR_USEPOLLING: "true"
       WATCHPACK_POLLING: "true"
-    command: >
-      sh -c "
-      if [ ! -d node_modules/next ]; then
-        npm install;
-      fi;
-      npm run dev
-      "
+      NEXT_PUBLIC_API_URL: http://127.0.0.1:3006/api/v1
+    command:
+      - sh
+      - -c
+      - npm ci && exec npm run dev
+  postgres:
+    ports: !override
+      - "127.0.0.1:55433:5432"

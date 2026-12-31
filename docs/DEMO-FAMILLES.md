@@ -13,6 +13,15 @@ Le code QR prêt à imprimer se trouve dans `docs/qr-demo-familles.png`. Il mèn
 
 Le site porte une bannière permanente **Démonstration**. Il demande de ne pas saisir de renseignements personnels. Les courriels, paiements, webhooks sortants et contournements de connexion de développement sont désactivés dans la configuration Docker de la démo.
 
+## Vérifier la démo sans toucher aux données des visiteurs
+
+Utiliser un conteneur PostgreSQL temporaire sur `127.0.0.1`, avec un port distinct de 5432 et une base `fab_demo`. Réserver ce conteneur aux tests. Ne pas indiquer l’URL d’une démo partagée. Le démarrage de l’API exécute le nettoyage périodique des visiteurs expirés.
+
+1. Dans un environnement de test isolé, définir `DATABASE_URL` sur cette base, `DEMO_MODE=true` et les options sans envoi de `docker-compose.demo.yml`. Appliquer les migrations avec `npx prisma migrate deploy` et charger les six profils fictifs avec `npx ts-node prisma/seed-demo.ts`.
+2. Renseigner `DEMO_E2E_DATABASE_URL` avec cette même URL, puis exécuter `npm run test:e2e -- --runInBand demo-isolation`. Le test crée deux visiteurs, vérifie la confidentialité des messages, interdit le paiement et simule l’expiration d’un compte. Sans URL dédiée, seuls les tests de configuration s’exécutent.
+3. Démarrer l’API démo en local. Utiliser le même hôte `127.0.0.1` pour les deux services. Définir `CORS_ORIGINS` et `APP_FRONTEND_URL` pour le port choisi du site. Configurer `PLAYWRIGHT_PORT`, `NEXT_PUBLIC_DEMO_MODE=true` et `NEXT_PUBLIC_API_URL` vers le chemin `/api/v1` de l’API démo.
+4. Exécuter `npm run test:ui -- demo-isolation-ui`. Le scénario ouvre deux sessions de navigateur, dont une de largeur mobile. Les requêtes sortant de ces deux services sont bloquées et font échouer le scénario.
+
 ## Préparer le VPS avec GestionVPS
 
 Le serveur actuel est administré avec le compte `linuxuser`, Plink et la clé chargée dans Pageant. Ne pas utiliser une connexion directe comme `root`. Avant d'ajouter les trois conteneurs démo, vérifier l'espace disque, la mémoire disponible et l'état des sites dans GestionVPS. Déclencher **Avant maintenance** dans la console GestionVPS et attendre la vérification hors site de la sauvegarde. Le garde `scripts/require-recent-backup.sh` doit ensuite réussir avant toute construction ou migration.

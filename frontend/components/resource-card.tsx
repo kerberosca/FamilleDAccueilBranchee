@@ -20,9 +20,9 @@ export function ResourceCard({
   resource: ResourceResult;
   isPremiumUser?: boolean;
 }) {
-  const contactPlaceholder = isPremiumUser ? "Non renseigne" : "Masque (premium requis)";
+  const contactPlaceholder = isPremiumUser ? "Non renseigné" : "Réservé aux familles abonnées";
   return (
-    <Card className="border-[#4e4771] bg-[#171134]/75 backdrop-blur-sm">
+    <Card className="min-w-0 border-[#4e4771] bg-[#171134]/75 backdrop-blur-sm [overflow-wrap:anywhere]">
       <div className="flex items-start justify-between gap-2">
         <h3 className="text-lg font-semibold text-white">{resource.displayName}</h3>
         <Link
@@ -33,7 +33,7 @@ export function ResourceCard({
         </Link>
       </div>
       <p className="text-sm text-slate-300">
-        {resource.city ?? "Ville inconnue"} - {resource.region ?? "Region inconnue"}
+        {resource.city ?? "Ville inconnue"} - {resource.region ?? "Région inconnue"}
       </p>
       <p className="mt-2 text-sm text-slate-300">
         Étiquettes : {resource.skillsTags?.length ? resource.skillsTags.join(", ") : "Aucune"}

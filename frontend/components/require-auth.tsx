@@ -19,6 +19,10 @@ export function RequireAuth({ children }: { children: React.ReactNode }) {
     if (accessToken) {
       return;
     }
+    if (process.env.NEXT_PUBLIC_DEMO_MODE === "true") {
+      router.replace("/");
+      return;
+    }
     const target = encodeURIComponent(pathname || "/me");
     const redirect = isDevMode ? `/dev?next=${target}` : `/login?next=${target}`;
     router.replace(redirect);

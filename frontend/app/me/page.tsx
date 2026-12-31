@@ -579,7 +579,7 @@ export default function MePage() {
             <p className="text-sm text-slate-400">
               Espace actif : {me.role === "ADMIN" ? "Administrateur" : me.role === "FAMILY" ? "Famille" : me.role === "RESOURCE" ? "Allié" : me.role}
             </p>
-            {me.role === "FAMILY" && !me.availableRoles?.includes("RESOURCE") ? (
+            {process.env.NEXT_PUBLIC_DEMO_MODE !== "true" && me.role === "FAMILY" && !me.availableRoles?.includes("RESOURCE") ? (
               <Link href="/onboarding/resource" className="inline-flex text-sm font-medium text-[#b9ccff] underline">Devenir allié avec ce compte</Link>
             ) : null}
             {me.role === "RESOURCE" && !me.availableRoles?.includes("FAMILY") ? (

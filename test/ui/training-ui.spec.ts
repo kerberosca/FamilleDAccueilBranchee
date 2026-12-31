@@ -1,6 +1,6 @@
 import { expect, Page, test } from "@playwright/test";
 
-const API_ROOT = "http://127.0.0.1:3000/api/v1";
+const API_ROOT = "**/api/v1";
 const RESOURCE_TOKEN = "header.eyJyb2xlIjoiUkVTT1VSQ0UifQ.signature";
 
 type LessonSummary = {

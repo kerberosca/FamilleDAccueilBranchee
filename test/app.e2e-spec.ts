@@ -175,7 +175,7 @@ describe("Smoke e2e", () => {
       .set("Content-Encoding", "gzip")
       .serialize((value) => value)
       .send(malformed);
-    expect([400, 500]).toContain(response.status);
+    expect(response.status).toBe(400);
     await new Promise<void>((resolve) => setImmediate(resolve));
     await request(app.getHttpServer()).get("/api/v1/health").expect(200);
   });

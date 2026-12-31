@@ -2,13 +2,13 @@
 
 Backend NestJS (monolithe modulaire) pour une marketplace Quebec FR-CA:
 - `ADMIN`: modere, valide, bannit.
-- `RESOURCE`: paie a l'inscription, puis verification admin avant publication.
+- `RESOURCE` (allié) : inscription gratuite, puis vérification admin avant publication.
 - `FAMILY`: recherche gratuite limitee, abonnement payant requis pour contacts + messagerie.
 
 ## Stack
 - NestJS + TypeScript
 - PostgreSQL + Prisma
-- Stripe (checkout paiement unique + abonnement)
+- Stripe (abonnement famille)
 - JWT access/refresh
 - RBAC roles + guards
 - DTO validation stricte (`whitelist` + `forbidNonWhitelisted`)
@@ -62,7 +62,7 @@ Les tests couvrent:
 ## Comptes seed
 - Admin: `ADMIN_EMAIL` / `ADMIN_PASSWORD` du `.env`
 - Famille demo: `famille.demo@fab.local` / `Famille123!`
-- Ressource demo: `ressource.demo@fab.local` / `Ressource123!`
+- Allié démo: `ressource.demo@fab.local` / `Ressource123!`
 - Dev bypass:
   - `admin@local.test`
   - `famille@local.test`
@@ -79,7 +79,7 @@ Exemple:
 - `curl -X POST http://localhost:3000/api/v1/dev/login-as -H "Content-Type: application/json" -d "{\"role\":\"ADMIN\"}"`
 
 ## Regles MVP implementees
-- Ressource invisible tant que non `VERIFIED + PUBLISHED`.
+- Allié invisible tant que non `VERIFIED + PUBLISHED`.
 - Recherche publique: resultat anonymise + preview limitee.
 - Famille abonnee active: voit `contactEmail` et `contactPhone`.
 - Messagerie:

@@ -25,10 +25,11 @@ function NavLink({
   onClick?: (e: React.MouseEvent) => void;
 }) {
   const pathname = usePathname();
-  const active = pathname === href || (href !== "/" && pathname.startsWith(href));
+  const active = pathname === href || (href !== "/" && pathname.startsWith(`${href}/`));
   return (
     <Link
       href={href}
+      aria-current={pathname === href ? "page" : undefined}
       onClick={onClick}
       className={`
         relative rounded-lg px-3 py-2.5 text-sm font-medium no-underline transition-all duration-200
@@ -71,23 +72,6 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
     return () => { cancelled = true; };
   }, [accessToken]);
 
-  if (maintenance === true && pathname !== "/admin" && pathname !== "/login") {
-    return <MaintenancePage />;
-  }
-  const [loggingOut, setLoggingOut] = useState(false);
-  const [logoSrc, setLogoSrc] = useState("/images/logo.png");
-  const [logoError, setLogoError] = useState(false);
-
-  const confirmNavigationIfDirty = () => {
-    const hasUnsavedChanges = Boolean((window as { __fabUnsavedChanges?: boolean }).__fabUnsavedChanges);
-    if (!hasUnsavedChanges) return true;
-    return window.confirm("Tu as des modifications non enregistrées. Quitter cette page ?");
-  };
-
-  const handleNavClick = (e: React.MouseEvent) => {
-    if (!confirmNavigationIfDirty()) e.preventDefault();
-  };
-
   const switchAccountSpace = async () => {
     if (!accessToken || !confirmNavigationIfDirty()) return;
     const role = userRole === "FAMILY" ? "RESOURCE" : "FAMILY";
@@ -102,6 +86,24 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
     } finally {
       setSwitchingRole(false);
     }
+  };
+
+  const [loggingOut, setLoggingOut] = useState(false);
+  const [logoSrc, setLogoSrc] = useState("/images/logo.png");
+  const [logoError, setLogoError] = useState(false);
+
+  if (maintenance === true && pathname !== "/admin" && pathname !== "/login") {
+    return <MaintenancePage />;
+  }
+
+  const confirmNavigationIfDirty = () => {
+    const hasUnsavedChanges = Boolean((window as { __fabUnsavedChanges?: boolean }).__fabUnsavedChanges);
+    if (!hasUnsavedChanges) return true;
+    return window.confirm("Tu as des modifications non enregistrées. Quitter cette page ?");
+  };
+
+  const handleNavClick = (e: React.MouseEvent) => {
+    if (!confirmNavigationIfDirty()) e.preventDefault();
   };
 
   const handleLogout = async () => {
@@ -130,7 +132,7 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
           aria-hidden
         />
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-4 py-3 sm:px-8">
-          <div className="flex items-center gap-6 sm:gap-10">
+          <div className="flex min-w-0 flex-wrap items-center gap-2 sm:gap-10">
             <Link
               href="/"
               onClick={handleNavClick}
@@ -160,7 +162,7 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
               {IS_FAMILY_DEMO ? (
                 <>
                   <NavLink href="/" onClick={handleNavClick}>Accueil</NavLink>
-                  {canUseSearch && <NavLink href="/search" onClick={handleNavClick}>Recherche</NavLink>}
+                  {isAuthenticated && canUseSearch && <NavLink href="/search" onClick={handleNavClick}>Recherche</NavLink>}
                   {canUseMessages && <NavLink href="/messages" onClick={handleNavClick}>Messages</NavLink>}
                   {canUseProfile && <NavLink href="/me" onClick={handleNavClick}>Mon profil</NavLink>}
                   <a href="https://familledaccueilbranchee.ca/" className="px-3 py-2.5 text-sm font-medium text-slate-300 no-underline hover:text-white">Site principal ↗</a>
@@ -180,7 +182,7 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
               )}
             </nav>
           </div>
-          <div className="flex items-center gap-2 sm:gap-3">
+          <div className="flex min-w-0 flex-wrap items-center gap-2 sm:gap-3">
             {availableRoles.includes("FAMILY") && availableRoles.includes("RESOURCE") && userRole !== "ADMIN" ? (
               <button type="button" onClick={switchAccountSpace} disabled={switchingRole}
                 className="rounded-lg border border-cyan-500/50 bg-[#1d1840] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#292358] disabled:opacity-50">
@@ -203,7 +205,7 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
             >
               {IS_FAMILY_DEMO ? isAuthenticated ? "Visite démo" : "Démo" : isAuthenticated ? "Connecté" : "Invité"}
             </span>
-            {process.env.NODE_ENV !== "production" && (
+            {!IS_FAMILY_DEMO && process.env.NODE_ENV !== "production" && (
               <button
                 type="button"
                 onClick={switchView}

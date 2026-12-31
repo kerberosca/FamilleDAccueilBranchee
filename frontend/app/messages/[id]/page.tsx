@@ -2,13 +2,14 @@
 
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import { FormEvent, useEffect, useRef, useState } from "react";
+import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { Alert } from "../../../components/ui/alert";
 import { Button } from "../../../components/ui/button";
 import { Card } from "../../../components/ui/card";
 import { RequireAuth } from "../../../components/require-auth";
-import { apiGet, apiPost } from "../../../lib/api";
+import { ApiError, apiGet, apiPost } from "../../../lib/api";
 import { useAuth } from "../../../lib/auth-context";
+import { getAuthSessionVersion } from "../../../lib/auth-session";
 import { FamilySubscriptionSummary, useFamilyReadiness } from "../../../lib/family-readiness";
 
 const IS_FAMILY_DEMO = process.env.NEXT_PUBLIC_DEMO_MODE === "true";
@@ -33,9 +34,19 @@ type ConversationDetail = {
 
 export default function ConversationPage() {
   const params = useParams();
-  const router = useRouter();
   const conversationId = typeof params.id === "string" ? params.id : "";
   const { accessToken, isAuthLoading } = useAuth();
+  // Un changement de compte ou de destinataire réinitialise le brouillon, un renouvellement de jeton le conserve.
+  return <ConversationThread key={`${getAuthSessionVersion()}:${conversationId}`}
+    conversationId={conversationId} accessToken={accessToken} isAuthLoading={isAuthLoading} />;
+}
+
+function ConversationThread({ conversationId, accessToken, isAuthLoading }: {
+  conversationId: string;
+  accessToken: string | null;
+  isAuthLoading: boolean;
+}) {
+  const router = useRouter();
   const { isOpen: isFamilyBillingOpen } = useFamilyReadiness();
   const [me, setMe] = useState<MeResponse | null>(null);
   const [familySubscription, setFamilySubscription] = useState<FamilySubscriptionSummary | null>(null);
@@ -44,13 +55,19 @@ export default function ConversationPage() {
   const [error, setError] = useState<string | null>(null);
   const [newMessage, setNewMessage] = useState("");
   const [sending, setSending] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshFailed, setRefreshFailed] = useState(false);
+  const refreshRequest = useRef<AbortController | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (isAuthLoading || !accessToken || !conversationId) return;
+    let cancelled = false;
     const run = async () => {
       setLoading(true);
       setError(null);
+      setMe(null);
+      setConversation(null);
       try {
         const meData = await apiGet<MeResponse>("/users/me", { token: accessToken });
         const [convData, subscription] = await Promise.all([
@@ -59,17 +76,63 @@ export default function ConversationPage() {
             ? apiGet<FamilySubscriptionSummary>("/billing/family/subscription", { token: accessToken })
             : Promise.resolve(null),
         ]);
+        if (cancelled) return;
         setMe(meData);
         setFamilySubscription(subscription);
         setConversation(convData);
       } catch (e) {
-        setError(e instanceof Error ? e.message : "Conversation introuvable.");
+        if (!cancelled) setError(e instanceof Error ? e.message : "Conversation introuvable.");
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     };
     void run();
+    return () => { cancelled = true; };
   }, [accessToken, conversationId, isAuthLoading]);
+
+  const refresh = useCallback(async () => {
+    if (!accessToken || sending || refreshRequest.current || document.hidden) return;
+    const request = new AbortController();
+    refreshRequest.current = request;
+    setRefreshing(true);
+    const timeout = window.setTimeout(() => request.abort(), 15_000);
+    try {
+      const latest = await apiGet<ConversationDetail>(`/messaging/conversations/${conversationId}`, {
+        token: accessToken, signal: request.signal, cache: "no-store"
+      });
+      if (refreshRequest.current !== request || latest.id !== conversationId) return;
+      setConversation(current => current && Date.parse(latest.updatedAt) < Date.parse(current.updatedAt) ? current : latest);
+      setRefreshFailed(false);
+    } catch (err) {
+      if (refreshRequest.current !== request) return;
+      if (err instanceof ApiError && [401, 403, 404].includes(err.statusCode)) {
+        setConversation(null);
+        setError(err.message);
+      } else {
+        setRefreshFailed(true);
+      }
+    } finally {
+      window.clearTimeout(timeout);
+      if (refreshRequest.current === request) {
+        refreshRequest.current = null;
+        setRefreshing(false);
+      }
+    }
+  }, [accessToken, conversationId, sending]);
+
+  const active = !loading && conversation?.id === conversationId;
+  useEffect(() => {
+    if (!active || sending) return;
+    const timer = window.setInterval(refresh, 30_000);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refresh);
+      refreshRequest.current?.abort();
+      refreshRequest.current = null;
+      setRefreshing(false);
+    };
+  }, [active, refresh, sending]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -78,6 +141,9 @@ export default function ConversationPage() {
   const onSubmitMessage = async (e: FormEvent) => {
     e.preventDefault();
     if (!accessToken || !conversationId || !newMessage.trim()) return;
+    // Une lecture commencée avant l'envoi ne peut remplacer le message qui vient de partir.
+    refreshRequest.current?.abort();
+    refreshRequest.current = null;
     setSending(true);
     setError(null);
     try {
@@ -86,6 +152,7 @@ export default function ConversationPage() {
         body: { content: newMessage.trim() },
       });
       setConversation(updated);
+      setRefreshFailed(false);
       setNewMessage("");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Envoi impossible.");
@@ -126,7 +193,7 @@ export default function ConversationPage() {
           <p className="mt-2 text-sm text-[#ebe6ff] sm:text-base">
             {IS_FAMILY_DEMO
               ? "Conversation de démonstration : aucun vrai allié ne reçoit ou ne répond aux messages."
-              : "Suivez vos échanges en temps réel."}
+              : "Les messages s’actualisent toutes les 30 secondes lorsque cet onglet est visible."}
           </p>
         </section>
 
@@ -134,10 +201,10 @@ export default function ConversationPage() {
           {loading ? <Alert tone="info">Chargement…</Alert> : null}
           {error ? <Alert tone="error">{error}</Alert> : null}
 
-          {!loading && conversation ? (
+          {!loading && conversation && conversation.id === conversationId ? (
             <>
-              <Card className="space-y-2 border-[#4e4771] bg-[#171134]/75 backdrop-blur-sm">
-                <p className="text-sm text-slate-300">
+              <Card className="flex flex-wrap items-center justify-between gap-2 border-[#4e4771] bg-[#171134]/75 backdrop-blur-sm">
+                <p className="text-sm text-slate-300 [overflow-wrap:anywhere]">
                   Avec{" "}
                   {me?.role === "ADMIN"
                     ? `${conversation.family?.displayName ?? "—"} — ${conversation.resource?.displayName ?? "—"}`
@@ -145,10 +212,14 @@ export default function ConversationPage() {
                       ? conversation.resource?.displayName
                       : conversation.family?.displayName}
                 </p>
+                <Button type="button" variant="secondary" onClick={refresh} disabled={refreshing || sending}>
+                  {refreshing ? "Actualisation…" : "Actualiser les messages"}
+                </Button>
               </Card>
+              {refreshFailed && <Alert tone="info">Actualisation impossible. Réessayez dans quelques instants.</Alert>}
 
               <Card className="flex max-h-[70vh] flex-col border-[#4e4771] bg-[#171134]/75 p-0 backdrop-blur-sm">
-                <div className="flex-1 space-y-2 overflow-y-auto p-3">
+                <div role="log" aria-label="Messages de la conversation" className="flex-1 space-y-2 overflow-y-auto p-3">
                   {conversation.messages?.map((msg) => {
                     const isMe = me?.role === msg.senderRole;
                     const senderLabel =
@@ -163,7 +234,7 @@ export default function ConversationPage() {
                         }`}
                       >
                         <span className="font-medium text-white">{senderLabel}</span>
-                        <span className="ml-2 text-slate-200">{msg.content}</span>
+                        <span className="ml-2 whitespace-pre-wrap text-slate-200 [overflow-wrap:anywhere]">{msg.content}</span>
                         <p className="mt-1 text-xs text-slate-400">{new Date(msg.createdAt).toLocaleString("fr-CA")}</p>
                       </div>
                     );
@@ -183,7 +254,9 @@ export default function ConversationPage() {
                   <form onSubmit={onSubmitMessage} className="flex gap-2 border-t border-[#4f476f] p-3">
                     <input
                       type="text"
-                      className="flex-1 rounded-md border border-[#4f476f] bg-[#0f0b24] px-3 py-2 text-sm text-slate-100 placeholder:text-[#8b84ad] focus:border-[#6f8fe2] focus:outline-none focus:ring-1 focus:ring-[#6f8fe2]/35"
+                      className="min-w-0 flex-1 rounded-md border border-[#4f476f] bg-[#0f0b24] px-3 py-2 text-sm text-slate-100 placeholder:text-[#8b84ad] focus:border-[#6f8fe2] focus:outline-none focus:ring-1 focus:ring-[#6f8fe2]/35"
+                      aria-label="Votre message"
+                      disabled={sending}
                       placeholder="Votre message…"
                       value={newMessage}
                       onChange={(e) => setNewMessage(e.target.value)}
@@ -191,7 +264,7 @@ export default function ConversationPage() {
                     />
                     <Button
                       type="submit"
-                      disabled={sending}
+                      disabled={sending || !newMessage.trim()}
                       className="!rounded-xl !bg-[#3567b7] !font-semibold hover:!bg-[#2f5da6]"
                     >
                       {sending ? "Envoi…" : "Envoyer"}

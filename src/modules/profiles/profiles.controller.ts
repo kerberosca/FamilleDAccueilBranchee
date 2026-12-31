@@ -1,4 +1,5 @@
-import { Body, Controller, Delete, Get, Param, Patch, Query, UseGuards } from "@nestjs/common";
+import { Body, Controller, Delete, Get, Header, Param, Patch, Query, Res, UseGuards } from "@nestjs/common";
+import { Response } from "express";
 import { ApiBearerAuth, ApiTags } from "@nestjs/swagger";
 import { Role } from "@prisma/client";
 import { CurrentUser } from "../../common/decorators/current-user.decorator";
@@ -110,7 +111,13 @@ export class ProfilesController {
   @Public()
   @UseGuards(OptionalJwtAuthGuard)
   @Get("resource/:resourceId")
-  async getResource(@Param("resourceId") resourceId: string, @CurrentUser() user?: JwtPayload) {
+  @Header("Cache-Control", "private, no-store")
+  async getResource(
+    @Param("resourceId") resourceId: string,
+    @Res({ passthrough: true }) response: Response,
+    @CurrentUser() user?: JwtPayload
+  ) {
+    response.vary("Authorization");
     return this.profilesService.getResourcePublicOrPremium(resourceId, user);
   }
 }

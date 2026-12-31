@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-const API_ROOT = "http://127.0.0.1:3000/api/v1";
+const API_ROOT = "**/api/v1";
 
 test("recherche le tutorat à distance sans présenter une limite géographique", async ({ page }) => {
   const requestedModes: string[] = [];

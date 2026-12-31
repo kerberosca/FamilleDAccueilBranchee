@@ -1,9 +1,9 @@
-FROM node:20-bullseye-slim
+FROM node:22.24.0-bookworm-slim
 
 WORKDIR /app
 
 COPY package*.json ./
-RUN npm install
+RUN npm ci
 
 COPY . .
 

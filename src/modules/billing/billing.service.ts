@@ -23,7 +23,7 @@ import { randomUUID } from "crypto";
 import Stripe from "stripe";
 import { PrismaService } from "../../prisma/prisma.service";
 import { StripeService } from "./stripe.service";
-import { SubscriptionAccessService } from "./subscription-access.service";
+import { familySubscriptionEnvironment, subscriptionGrantsAccess, SubscriptionAccessService } from "./subscription-access.service";
 
 const OPEN_SUBSCRIPTION_STATUSES: SubscriptionStatus[] = [
   SubscriptionStatus.INCOMPLETE,
@@ -120,11 +120,11 @@ export class BillingService implements OnModuleInit, OnModuleDestroy {
       };
     }
     const family = await this.getFamilyContext(userId);
-    const environment = this.currentEnvironment();
+    const environment = familySubscriptionEnvironment(family.familyProfile.isInternalTest);
     const subscription = await this.prisma.subscription.findFirst({
       where: {
         userId,
-        ...(environment ? { environment } : { environment: { not: StripeEnvironment.LEGACY } })
+        environment
       },
       orderBy: { updatedAt: "desc" }
     });
@@ -825,12 +825,7 @@ export class BillingService implements OnModuleInit, OnModuleDestroy {
     environment: StripeEnvironment;
   }, familyCanManage = true) {
     const matchesCurrentEnvironment = subscription.environment === this.currentEnvironment();
-    const periodIsCurrent = !subscription.currentPeriodEnd || subscription.currentPeriodEnd > new Date();
-    const hasPremiumAccess =
-      familyCanManage &&
-      matchesCurrentEnvironment &&
-      periodIsCurrent &&
-      (subscription.status === SubscriptionStatus.ACTIVE || subscription.status === SubscriptionStatus.TRIALING);
+    const hasPremiumAccess = subscription.environment !== StripeEnvironment.LEGACY && subscriptionGrantsAccess(subscription);
     return {
       status: subscription.status,
       currentPeriodEnd: subscription.currentPeriodEnd,

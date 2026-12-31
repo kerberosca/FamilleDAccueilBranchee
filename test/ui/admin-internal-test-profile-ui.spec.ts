@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-const API_ROOT = "http://127.0.0.1:3000/api/v1";
+const API_ROOT = "**/api/v1";
 const ADMIN_TOKEN = "header.eyJyb2xlIjoiQURNSU4ifQ.signature";
 
 test("un administrateur peut identifier un profil test qui devient non publiable", async ({ page }) => {

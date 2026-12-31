@@ -63,7 +63,8 @@ export class NewsletterService {
   }
 
   private ensureConfigured() {
-    if (this.config.get<string>("NEWSLETTER_ENABLED") !== "true" ||
+    if (this.config.get<string>("DEMO_MODE") === "true" ||
+      this.config.get<string>("NEWSLETTER_ENABLED") !== "true" ||
       !this.config.get<string>("CYBERIMPACT_API_TOKEN") || !this.config.get<string>("NEWSLETTER_FORM_SECRET")) {
       throw new ServiceUnavailableException(NEWSLETTER_UNAVAILABLE);
     }

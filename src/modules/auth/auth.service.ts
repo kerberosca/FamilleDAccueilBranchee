@@ -90,6 +90,7 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
         where: {
           email: { startsWith: "visiteur-", endsWith: "@demo.invalid" },
           role: Role.FAMILY,
+          familyProfile: { isInternalTest: true },
           createdAt: { lt: new Date(Date.now() - 24 * 60 * 60 * 1000) }
         }
       });
@@ -105,6 +106,8 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
     const resource = await this.prisma.resourceProfile.findFirst({
       where: {
         isInternalTest: true,
+        user: { status: UserStatus.ACTIVE },
+        onboardingState: { in: [ResourceOnboardingState.PUBLISHED, ResourceOnboardingState.VERIFIED] },
         publishStatus: ResourcePublishStatus.PUBLISHED,
         verificationStatus: ResourceVerificationStatus.VERIFIED
       },
@@ -153,7 +156,7 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
       return created;
     });
     const tokens = await this.generateAndPersistTokens(user);
-    return { user: sanitizeUser(user), ...tokens };
+    return { user: sanitizeUser(user, user.role, await this.getAvailableRoles(user.id)), ...tokens };
   }
 
   async register(input: RegisterDto) {
@@ -248,6 +251,9 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
   }
 
   async addRole(userId: string, input: AddRoleDto) {
+    if (this.configService.get<string>("DEMO_MODE") === "true") {
+      throw new ForbiddenException("L'ajout d'un espace est désactivé dans la démonstration.");
+    }
     if (input.role !== Role.FAMILY && input.role !== Role.RESOURCE) {
       throw new BadRequestException("Seuls les espaces Famille et Allié peuvent être ajoutés.");
     }

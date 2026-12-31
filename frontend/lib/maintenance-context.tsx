@@ -57,7 +57,9 @@ export function MaintenanceProvider({ children }: { children: React.ReactNode })
     };
     document.addEventListener("visibilitychange", onVisibility);
 
-    const on503 = () => apply(true);
+    // Un seul service (paiement, infolettre…) peut aussi répondre 503.
+    // Vérifier l’état global avant de masquer les autres pages.
+    const on503 = () => { void fetchMaintenanceStatus().then(apply); };
     window.addEventListener(FAB_MAINTENANCE_503_EVENT, on503);
 
     return () => {

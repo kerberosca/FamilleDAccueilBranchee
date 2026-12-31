@@ -21,8 +21,11 @@ export function assertDemoModeIsolation(env: NodeJS.ProcessEnv) {
     env.STRIPE_CHECKOUT_ENABLED !== "false" ||
     env.EMAIL_DELIVERY_MODE !== "log" ||
     env.DEV_BYPASS_AUTH !== "false" ||
+    env.NEWSLETTER_ENABLED === "true" ||
+    env.HOME_NANNY_ENABLED === "true" ||
+    env.ALLY_TRAINING_EMAILS_ENABLED === "true" ||
     Boolean(env.N8N_ALLY_WEBHOOK_URL)
   ) {
-    throw new Error("La démo exige Stripe, les courriels, le contournement dev et les webhooks sortants désactivés.");
+    throw new Error("La démo exige que Stripe, les courriels, les infolettres, Home Nanny, le contournement dev et les webhooks sortants soient désactivés.");
   }
 }
