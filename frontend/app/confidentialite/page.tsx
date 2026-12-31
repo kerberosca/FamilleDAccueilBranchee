@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { CookieChoices } from "../../components/cookie-banner";
 
 export default function ConfidentialitePage() {
   return (
@@ -37,14 +38,22 @@ export default function ConfidentialitePage() {
           <strong>Messages :</strong> contenu des échanges entre familles et alliés via la plateforme.
         </p>
         <p className="text-slate-300">
-          <strong>Infolettre :</strong> prénom et adresse courriel fournis dans le formulaire FAB, puis transmis à Cyberimpact, qui gère la liste d&apos;abonnés, le courriel de bienvenue et les communications sur le lancement. FAB conserve un journal de consentement comprenant ces coordonnées, la date, la provenance de l&apos;inscription, le texte accepté, l&apos;adresse IP et les informations du navigateur, afin de documenter le consentement et de protéger le formulaire contre les abus. Une inscription depuis la page du congrès est aussi associée au groupe « Congrès FAB » pour en mesurer la provenance.
+          <strong>Candidature en cours.</strong> Après confirmation de votre courriel, FAB sauvegarde les étapes de votre candidature pour vous permettre de la reprendre. Votre choix de recevoir des rappels est indépendant de votre inscription à l’infolettre. Le brouillon est supprimé à la soumission ou après 30 jours sans modification. Un lien de confirmation initial expire après 24 heures.
         </p>
-        <h3 id="cookies" className="text-base font-medium text-cyan-300 pt-2">
+        <p className="text-slate-300">
+          <strong>Infolettre.</strong> FAB gère votre prénom, votre adresse courriel, vos préférences et les groupes d’envoi. Les messages sont acheminés par Resend. FAB conserve un journal de consentement comprenant ces coordonnées, la date, la provenance de l&apos;inscription, le texte accepté, l&apos;adresse IP et les informations du navigateur, afin de documenter le consentement et de protéger le formulaire contre les abus. Une inscription depuis la page du congrès est aussi associée au groupe « Congrès FAB » pour en mesurer la provenance.
+        </p>
+        <h3 id="cookies" className="scroll-mt-52 text-base font-medium text-cyan-300 pt-2">
           Cookies et traceurs
         </h3>
         <p className="text-slate-300">
-          Nous utilisons uniquement des <strong>cookies strictement nécessaires</strong> au fonctionnement du site : cookie de session (ex. <em>refresh_token</em>) pour maintenir votre connexion. Aucun consentement n&apos;est requis pour ces cookies. Nous n&apos;utilisons pas de cookies publicitaires, analytiques ou de traceurs à des fins de ciblage tiers. Vous pouvez à tout moment consulter cette section ou le bandeau d&apos;information en pied de page pour en savoir plus.
+          FAB utilise un témoin de session pour maintenir votre connexion. Avec votre accord, FAB charge aussi
+          le service facultatif HubSpot. Celui-ci peut recevoir les adresses des pages visitées, des informations
+          sur votre navigateur et vos interactions, et utiliser des témoins pour mesurer les visites.
+          Votre choix est mémorisé dans ce navigateur. Vous pouvez le modifier ici à tout moment, indépendamment
+          de votre inscription à l’infolettre. Le refus n’empêche pas d’utiliser le site.
         </p>
+        <CookieChoices />
       </section>
 
       <section className="space-y-2">
@@ -71,14 +80,14 @@ export default function ConfidentialitePage() {
       <section className="space-y-2">
         <h2 className="text-lg font-semibold text-white">5. Combien de temps conservons-nous vos données ?</h2>
         <p className="text-slate-300">
-          Les données de votre compte sont conservées tant que celui-ci est actif. À la demande de suppression de votre compte, nous supprimons vos données personnelles dans les 30 jours, sauf données que nous devons conserver en vertu de la loi ou données anonymisées à des fins statistiques. Les coordonnées de l&apos;infolettre sont conservées dans Cyberimpact jusqu&apos;à votre désabonnement ou votre demande de suppression, sous réserve des données nécessaires à la gestion de ces demandes. Le journal FAB sert uniquement à documenter les inscriptions et leur consentement. Vous pouvez demander sa suppression; les renseignements qui doivent être conservés pour répondre à une obligation légale demeurent soumis à un accès restreint.
+          Les données de votre compte sont conservées tant que celui-ci est actif. À la demande de suppression de votre compte, nous supprimons vos données personnelles dans les 30 jours, sauf données que nous devons conserver en vertu de la loi ou données anonymisées à des fins statistiques. Les coordonnées de l&apos;infolettre sont conservées par FAB et son prestataire de diffusion jusqu&apos;à votre désabonnement ou votre demande de suppression, sous réserve des données nécessaires à la gestion de ces demandes. Le journal FAB sert uniquement à documenter les inscriptions et leur consentement. Vous pouvez demander sa suppression. Les renseignements qui doivent être conservés pour répondre à une obligation légale demeurent soumis à un accès restreint.
         </p>
       </section>
 
       <section className="space-y-2">
         <h2 className="text-lg font-semibold text-white">6. Transfert des données hors du Québec</h2>
         <p className="text-slate-300">
-          Les données de la plateforme sont hébergées au Canada (Toronto, Ontario), chez l&apos;hébergeur Vultr. Les coordonnées de l&apos;infolettre sont également transmises à Cyberimpact pour gérer les abonnements et les envois. Lorsque nous faisons appel à des prestataires hors du Québec, nous nous assurons que des garanties appropriées sont en place. Nous ne vendons pas vos données.
+          Les données de la plateforme sont hébergées au Canada (Toronto, Ontario), chez l&apos;hébergeur Vultr. Les coordonnées de l&apos;infolettre sont également transmises à Resend pour gérer les envois et les désabonnements. FAB reçoit des informations de livraison et, si le suivi est activé, des indications sur les ouvertures et les clics. Lorsque nous faisons appel à des prestataires hors du Québec, nous nous assurons que des garanties appropriées sont en place. Nous ne vendons pas vos données.
         </p>
       </section>
 

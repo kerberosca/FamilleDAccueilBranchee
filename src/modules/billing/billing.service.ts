@@ -25,6 +25,7 @@ import Stripe from "stripe";
 import { PrismaService } from "../../prisma/prisma.service";
 import { StripeService } from "./stripe.service";
 import { BillingNotificationService } from "./billing-notification.service";
+import { familySubscriptionEnvironment, subscriptionGrantsAccess } from "./subscription-access.service";
 
 const OPEN_SUBSCRIPTION_STATUSES: SubscriptionStatus[] = [
   SubscriptionStatus.INCOMPLETE,
@@ -111,11 +112,11 @@ export class BillingService implements OnModuleInit, OnModuleDestroy {
 
   async getFamilySubscription(userId: string) {
     const family = await this.getFamilyContext(userId);
-    const environment = this.currentEnvironment();
+    const environment = familySubscriptionEnvironment(family.familyProfile.isInternalTest);
     const subscription = await this.prisma.subscription.findFirst({
       where: {
         userId,
-        ...(environment ? { environment } : { environment: { not: StripeEnvironment.LEGACY } })
+        environment
       },
       orderBy: { updatedAt: "desc" }
     });
@@ -519,11 +520,10 @@ export class BillingService implements OnModuleInit, OnModuleDestroy {
       stripePriceId: this.stripeService.priceId,
       currentPeriodStart: fromUnixSeconds(expectedItem.current_period_start),
       currentPeriodEnd: fromUnixSeconds(expectedItem.current_period_end),
-      // Flexible billing may express a scheduled cancellation solely as cancel_at.
-      cancelAtPeriodEnd: stripeSubscription.cancel_at_period_end || (
-        stripeSubscription.status !== "canceled" &&
-        Number.isSafeInteger(stripeSubscription.cancel_at) &&
-        stripeSubscription.cancel_at! * 1000 > Date.now()
+      // Stripe peut conserver le drapeau après résiliation, ou fournir uniquement cancel_at avant le terme.
+      cancelAtPeriodEnd: mappedStatus !== SubscriptionStatus.CANCELED && (
+        stripeSubscription.cancel_at_period_end ||
+        (Number.isSafeInteger(stripeSubscription.cancel_at) && stripeSubscription.cancel_at! * 1000 > Date.now())
       ),
       canceledAt: fromUnixSeconds(stripeSubscription.canceled_at),
       paymentFailedAt:
@@ -898,16 +898,11 @@ export class BillingService implements OnModuleInit, OnModuleDestroy {
     environment: StripeEnvironment;
   }, familyCanManage = true) {
     const matchesCurrentEnvironment = subscription.environment === this.currentEnvironment();
-    const periodIsCurrent = !subscription.currentPeriodEnd || subscription.currentPeriodEnd > new Date();
-    const hasPremiumAccess =
-      familyCanManage &&
-      matchesCurrentEnvironment &&
-      periodIsCurrent &&
-      (subscription.status === SubscriptionStatus.ACTIVE || subscription.status === SubscriptionStatus.TRIALING);
+    const hasPremiumAccess = subscription.environment !== StripeEnvironment.LEGACY && subscriptionGrantsAccess(subscription);
     return {
       status: subscription.status,
       currentPeriodEnd: subscription.currentPeriodEnd,
-      cancelAtPeriodEnd: subscription.cancelAtPeriodEnd,
+      cancelAtPeriodEnd: subscription.status !== SubscriptionStatus.CANCELED && subscription.cancelAtPeriodEnd,
       canManage:
         familyCanManage &&
         matchesCurrentEnvironment &&

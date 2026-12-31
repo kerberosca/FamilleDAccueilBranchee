@@ -68,14 +68,17 @@ configuration fiscale Stripe n'est pas vérifiée.
 
 ## Acheminer les webhooks locaux
 
-Après connexion avec Stripe CLI :
+En mode test uniquement, utiliser une clé de test autorisée pour Stripe CLI. Si Stripe indique que `stripecli_session_write` manque, le droit concerné se trouve sous **Debugging Tools**. Toute élévation temporaire requiert un accord. Retirer cette permission à la fin de l’essai et vérifier les droits d’origine. Isoler également les destinations qui pointent vers le site public pendant le test.
 
 ```bash
 stripe listen --forward-to http://localhost:3000/api/v1/billing/stripe/webhook
 ```
 
-Copier le secret `whsec_...` affiché par Stripe CLI dans `.env`, puis redémarrer
-l'API. Le endpoint exige le corps HTTP brut et une signature valide.
+Fournir au processus local le secret de signature affiché par la CLI. Conserver
+le corps HTTP brut. Vérifier les événements traités et les changements de droits
+sans resynchronisation manuelle. Arrêter le relais puis rétablir les destinations
+de test temporairement suspendues. Chaque destination HTTPS a son propre secret.
+Le secret de l’écoute locale reste réservé au lab.
 
 ## Autoriser un seul compte
 
@@ -133,7 +136,10 @@ annulations programmées ou effectives et remboursements confirmés. Le courriel
 contient le lien de la facture officielle Stripe; le PDF reste disponible sur
 cette page et dans le portail client.
 
-Garder `FAMILY_BILLING_EMAILS_ENABLED=false` jusqu'aux vérifications. La clé
+Garder `FAMILY_BILLING_EMAILS_ENABLED=false` jusqu’aux vérifications. En production,
+les avis financiers de FAB restent également suspendus tant que
+`CLIENT_EMAILS_GO_LIVE_AT` est vide. Les événements Stripe entrants continuent
+d’actualiser les droits quand le mode de facturation est configuré. La clé
 dédiée FAB nécessite six ressources : Checkout Sessions, Customer Portal,
 Customers et Subscriptions en écriture, Prices et Invoices en lecture. La
 lecture Invoices couvre également Invoice Payments pour rattacher un

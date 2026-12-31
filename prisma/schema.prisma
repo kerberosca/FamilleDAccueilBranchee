@@ -148,20 +148,22 @@ enum TrainingEmailStatus {
 }
 
 model User {
-  id               String     @id @default(cuid())
-  email            String     @unique
+  allyDraft        AllyDraft?
+  reminderLogs     ReminderLog[]
+  id               String        @id @default(cuid())
+  email            String        @unique
   emailVerifiedAt  DateTime?
   passwordHash     String
   refreshTokenHash String?
   role             Role
-  status           UserStatus @default(ACTIVE)
-  createdAt        DateTime   @default(now())
-  updatedAt        DateTime   @updatedAt
+  status           UserStatus    @default(ACTIVE)
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
 
   familyProfile          FamilyProfile?
   resourceProfile        ResourceProfile?
   subscriptions          Subscription[]
-  adminAuditLogs         AdminAuditLog[]         @relation("AdminActor")
+  adminAuditLogs         AdminAuditLog[]             @relation("AdminActor")
   passwordResetTokens    PasswordResetToken[]
   emailVerificationToken EmailVerificationToken?
   billingNotifications   FamilyBillingNotification[]
@@ -218,6 +220,7 @@ model FamilyProfile {
 }
 
 model ResourceProfile {
+  documentDecisions          DocumentDecision[]
   id                         String                      @id @default(cuid())
   userId                     String                      @unique
   allyType                   AllyType?
@@ -260,6 +263,7 @@ model ResourceProfile {
 }
 
 model TrainingEnrollment {
+  reminderDelays           Int[]          @default([3, 7, 14])
   id                       String         @id @default(cuid())
   resourceProfileId        String
   courseVersion            String         @default("faba-v1")
@@ -403,7 +407,7 @@ model FamilyStripeCustomer {
   createdAt        DateTime          @default(now())
   updatedAt        DateTime          @updatedAt
 
-  familyProfile    FamilyProfile           @relation(fields: [familyProfileId], references: [id], onDelete: Cascade)
+  familyProfile    FamilyProfile               @relation(fields: [familyProfileId], references: [id], onDelete: Cascade)
   subscriptions    Subscription[]
   checkoutSessions StripeCheckoutSession[]
   notifications    FamilyBillingNotification[]
@@ -487,8 +491,8 @@ model FamilyBillingRefundState {
   stripeRefundId String
   status         String
   sourceEventAt  DateTime
-  createdAt      DateTime @default(now())
-  updatedAt      DateTime @updatedAt
+  createdAt      DateTime          @default(now())
+  updatedAt      DateTime          @updatedAt
 
   @@id([environment, stripeRefundId])
 }
@@ -543,8 +547,8 @@ model MaintenanceState {
 
 // Journal de consentement et de transmission, pas une seconde liste d'envoi.
 model NewsletterConsent {
-  id               String   @id @default(cuid())
-  requestId        String   @unique
+  id               String    @id @default(cuid())
+  requestId        String    @unique
   email            String
   firstName        String
   source           String
@@ -552,11 +556,124 @@ model NewsletterConsent {
   consentText      String
   ipAddress        String
   userAgent        String
-  status           String   @default("PENDING")
+  status           String    @default("PENDING")
   providerMemberId String?
-  submittedAt      DateTime @default(now())
+  submittedAt      DateTime  @default(now())
   completedAt      DateTime?
 
   @@index([email, submittedAt])
   @@index([status, submittedAt])
+}
+
+model AllyDraftInvite {
+  email     String   @id
+  tokenHash String   @unique
+  expiresAt DateTime
+
+  @@index([expiresAt])
+}
+
+model AllyDraft {
+  id               String   @id @default(cuid())
+  userId           String   @unique
+  user             User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  payload          Json
+  step             Int
+  remindersAllowed Boolean  @default(false)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  @@index([updatedAt])
+}
+
+model DocumentDecision {
+  resourceProfileId String
+  type              ResourceDocumentType
+  decision          String
+  updatedAt         DateTime             @updatedAt
+  resourceProfile   ResourceProfile      @relation(fields: [resourceProfileId], references: [id], onDelete: Cascade)
+
+  @@id([resourceProfileId, type])
+}
+
+model ReminderLog {
+  id                String              @id @default(cuid())
+  userId            String
+  key               String
+  targetId          String
+  slot              Int
+  scheduledFor      DateTime
+  status            TrainingEmailStatus @default(PENDING)
+  sentAt            DateTime?
+  processingAt      DateTime?
+  retryCount        Int                 @default(0)
+  lastError         String?
+  providerMessageId String?
+  user              User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([key, targetId, slot])
+  @@index([status, scheduledFor])
+  @@index([userId])
+}
+
+model CommunicationRule {
+  key       String   @id
+  enabled   Boolean
+  subject   String
+  title     String
+  body      String
+  delays    Int[]
+  updatedAt DateTime @updatedAt
+}
+
+model NewsletterSubscriber {
+  id               String    @id @default(cuid())
+  email            String    @unique
+  firstName        String
+  sources          String[]
+  groups           String[]
+  active           Boolean   @default(true)
+  unsubscribeToken String    @unique @default(uuid())
+  unsubscribedAt   DateTime?
+  welcomeAt        DateTime?
+  welcomedAt       DateTime?
+  syncedAt         DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  @@index([active, welcomeAt])
+}
+
+model NewsletterCampaign {
+  id          String            @id @default(cuid())
+  subject     String
+  title       String
+  body        String
+  photo       String?
+  button      String?
+  link        String?
+  group       String?
+  status      String            @default("DRAFT")
+  scheduledAt DateTime?
+  sentAt      DateTime?
+  broadcastId String?           @unique
+  segmentId   String?
+  recipients  Int               @default(0)
+  error       String?
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
+  events      NewsletterEvent[]
+
+  @@index([status, scheduledAt])
+}
+
+model NewsletterEvent {
+  id         String             @id
+  campaignId String
+  campaign   NewsletterCampaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  type       String
+  messageId  String
+  createdAt  DateTime           @default(now())
+
+  @@unique([campaignId, type, messageId])
 }

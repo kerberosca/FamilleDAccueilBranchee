@@ -71,3 +71,9 @@ La page **Politique de confidentialité** (/confidentialite) décrit ces catégo
 ---
 
 *Document interne. Dernière mise à jour : février 2025.*
+
+## Candidatures en cours et communications
+
+- Une invitation de candidature contient l’adresse, l’empreinte du jeton à usage unique et l’échéance à 24 heures. Après confirmation, le brouillon du titulaire contient les réponses autorisées, l’étape, les dates et le choix des rappels. Aucun mot de passe dans les réponses. Le brouillon devient inaccessible après 30 jours sans modification. Le nettoyage horaire le supprime et annule les rappels en attente. La soumission retire le brouillon.
+- Les décisions par pièce et les journaux de relance servent au suivi administratif. Les courriels de relance ne détaillent aucune pièce sensible.
+- FAB conserve les inscriptions, les provenances, la preuve de consentement, les groupes et les retraits. Resend reçoit les coordonnées utiles à la diffusion et transmet les événements de livraison. Les événements de campagne sont dédupliqués par type et par identifiant de message. Accès administratif seulement.

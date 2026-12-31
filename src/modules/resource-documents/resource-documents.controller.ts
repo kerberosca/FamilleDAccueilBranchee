@@ -1,4 +1,5 @@
 import {
+  Body,
   Controller,
   Delete,
   Get,
@@ -21,6 +22,7 @@ import { JwtAuthGuard } from "../../common/guards/jwt-auth.guard";
 import { RolesGuard } from "../../common/guards/roles.guard";
 import { JwtPayload } from "../../common/types/jwt-payload.type";
 import { ResourceDocumentsService } from "./resource-documents.service";
+import { DocumentDecisionDto } from "./document-decision.dto";
 
 @ApiTags("resource-documents")
 @ApiBearerAuth()
@@ -53,6 +55,17 @@ export class ResourceDocumentsController {
   @Get("admin/resource/:resourceId")
   async listForAdmin(@Param("resourceId") resourceId: string) {
     return this.documentsService.listForAdmin(resourceId);
+  }
+
+  @UseGuards(RolesGuard)
+  @Roles(Role.ADMIN)
+  @Post("admin/resource/:resourceId/decision")
+  async setDecision(
+    @CurrentUser() user: JwtPayload,
+    @Param("resourceId") resourceId: string,
+    @Body() body: DocumentDecisionDto
+  ) {
+    return this.documentsService.setDecision(user.sub, resourceId, body);
   }
 
   @Delete(":documentId")

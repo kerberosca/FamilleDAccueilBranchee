@@ -105,7 +105,8 @@ export default function ResourceDetailPage() {
     );
   }
 
-  const hasContact = Boolean(resource.contactEmail ?? resource.contactPhone);
+  const hasContact = Boolean(resource.contactEmail || resource.contactPhone);
+  const hasFullProfile = "contactEmail" in resource || "contactPhone" in resource;
   const canContact = Boolean(resource.canContact);
 
   return (
@@ -114,7 +115,7 @@ export default function ResourceDetailPage() {
         ← Retour
       </Button>
 
-      <Card className="space-y-4">
+      <Card className="space-y-4 [overflow-wrap:anywhere]">
         <h1 className="text-2xl font-semibold">{resource.displayName}</h1>
         <p className="text-sm text-slate-300">
           {resource.city}, {resource.region} ({resource.postalCode})
@@ -143,6 +144,8 @@ export default function ResourceDetailPage() {
             {resource.contactEmail ? <p>Courriel de contact : {resource.contactEmail}</p> : null}
             {resource.contactPhone ? <p>Téléphone de contact : {resource.contactPhone}</p> : null}
           </div>
+        ) : hasFullProfile || canContact ? (
+          <Alert tone="info">Cet allié n’a pas indiqué de coordonnées directes.</Alert>
         ) : (
           <Alert tone="info">
             {isFamilyBillingOpen
@@ -155,7 +158,7 @@ export default function ResourceDetailPage() {
           <div className="pt-2">
             <Button onClick={handleContact}>Contacter cet allié</Button>
           </div>
-        ) : !isFamilyBillingOpen ? null : !isAuthenticated ? (
+        ) : !isFamilyBillingOpen || hasFullProfile ? null : !isAuthenticated ? (
           <div className="pt-2">
             <Button onClick={handleContact}>Se connecter pour contacter</Button>
           </div>

@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, HttpCode, Post, Req, Res, UnauthorizedException, UseGuards } from "@nestjs/common";
+import { Body, Controller, Delete, Get, Header, HttpCode, Patch, Post, Req, Res, UnauthorizedException, UseGuards } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { ApiBearerAuth, ApiTags } from "@nestjs/swagger";
 import { Throttle, ThrottlerGuard } from "@nestjs/throttler";
@@ -8,6 +8,8 @@ import { Public } from "../../common/decorators/public.decorator";
 import { JwtAuthGuard } from "../../common/guards/jwt-auth.guard";
 import { JwtPayload } from "../../common/types/jwt-payload.type";
 import { AuthService } from "./auth.service";
+import { AllyDraftService } from "./ally-draft.service";
+import { ConfirmAllyDraftDto, InviteAllyDraftDto, SaveAllyDraftDto } from "./dto/ally-draft.dto";
 import { AddRoleDto } from "./dto/add-role.dto";
 import { ActiveRoleDto } from "./dto/active-role.dto";
 import { LoginDto } from "./dto/login.dto";
@@ -25,8 +27,48 @@ const REFRESH_COOKIE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000; // 30 jours
 export class AuthController {
   constructor(
     private readonly authService: AuthService,
+    private readonly drafts: AllyDraftService,
     private readonly configService: ConfigService
   ) {}
+
+  @Public()
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ default: { limit: 3, ttl: 15 * 60_000 } })
+  @Post("ally-draft/invite")
+  inviteAllyDraft(@Body() body: InviteAllyDraftDto) {
+    return this.drafts.invite(body.email);
+  }
+
+  @Public()
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ default: { limit: 5, ttl: 15 * 60_000 } })
+  @Header("Cache-Control", "no-store")
+  @Post("ally-draft/confirm")
+  async confirmAllyDraft(@Body() body: ConfirmAllyDraftDto, @Res({ passthrough: true }) res: Response) {
+    const user = await this.drafts.confirm(body);
+    const tokens = await this.authService.issueTokensForUser(user.id);
+    this.setRefreshCookie(res, tokens.refreshToken);
+    return { accessToken: tokens.accessToken };
+  }
+
+  @ApiBearerAuth()
+  @Get("ally-draft")
+  @Header("Cache-Control", "no-store")
+  readAllyDraft(@CurrentUser() user: JwtPayload) {
+    return this.drafts.read(user.sub);
+  }
+
+  @ApiBearerAuth()
+  @Patch("ally-draft")
+  saveAllyDraft(@CurrentUser() user: JwtPayload, @Body() body: SaveAllyDraftDto) {
+    return this.drafts.save(user.sub, body);
+  }
+
+  @ApiBearerAuth()
+  @Delete("ally-draft")
+  deleteAllyDraft(@CurrentUser() user: JwtPayload) {
+    return this.drafts.discard(user.sub);
+  }
 
   @Public()
   @UseGuards(ThrottlerGuard)

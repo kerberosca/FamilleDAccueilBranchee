@@ -7,7 +7,8 @@ type OfferOptions = {
   available?: boolean;
   promotionCodeAvailable?: boolean;
   publicState?: "OPEN" | "PREPARATORY";
-  subscriptionStatus?: "INACTIVE" | "ACTIVE";
+  subscriptionStatus?: "INACTIVE" | "ACTIVE" | "CANCELED";
+  cancellationScheduled?: boolean;
   checkout?: (route: Route, attempt: number) => Promise<void>;
 };
 
@@ -34,7 +35,9 @@ async function mockBilling(page: Page, baseURL: string, options: OfferOptions = 
       ...(options.promotionCodeAvailable === undefined ? {} : { promotionCodeAvailable: options.promotionCodeAvailable })
     } });
     if (path.endsWith("/billing/family/subscription")) return route.fulfill({ json: {
-      status: options.subscriptionStatus ?? "INACTIVE", currentPeriodEnd: null, cancelAtPeriodEnd: false,
+      status: options.subscriptionStatus ?? "INACTIVE",
+      currentPeriodEnd: options.cancellationScheduled ? "2030-01-15T12:00:00Z" : null,
+      cancelAtPeriodEnd: options.cancellationScheduled ?? false,
       canManage: options.subscriptionStatus === "ACTIVE", hasPremiumAccess: options.subscriptionStatus === "ACTIVE", needsAdminReview: false
     } });
     if (path.endsWith("/billing/family/checkout-session")) {
@@ -47,6 +50,21 @@ async function mockBilling(page: Page, baseURL: string, options: OfferOptions = 
   });
   return checkoutBodies;
 }
+
+test("une famille dont l’abonnement est annulé ne voit plus de promesse d’accès même si l’ancien indicateur est resté actif", async ({ page, baseURL }) => {
+  await mockBilling(page, baseURL!, { subscriptionStatus: "CANCELED", cancellationScheduled: true });
+  await page.goto("/me");
+  await expect(page.getByText(/État\s*:\s*Annulé/)).toBeVisible();
+  await expect(page.getByText(/Accès conservé jusqu'au|Période actuelle jusqu'au/)).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "S'abonner avec Stripe", exact: true })).toBeVisible();
+});
+
+test("une annulation à venir conserve la date de fin tant que les droits restent actifs", async ({ page, baseURL }) => {
+  await mockBilling(page, baseURL!, { subscriptionStatus: "ACTIVE", cancellationScheduled: true });
+  await page.goto("/me");
+  await expect(page.getByText(/Accès conservé jusqu'au/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "S'abonner avec Stripe", exact: true })).toHaveCount(0);
+});
 
 test("transmet seulement le code saisi, sans modifier le tarif affiché, et bloque le champ pendant le paiement", async ({ page, baseURL }) => {
   let release!: () => void;

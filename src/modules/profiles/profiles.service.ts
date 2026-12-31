@@ -10,7 +10,8 @@ import {
   ResourceServiceDeliveryMode,
   ResourceVerificationStatus,
   Role,
-  TrainingStatus
+  TrainingStatus,
+  UserStatus
 } from "@prisma/client";
 import { AllyWebhooksService } from "../ally-webhooks/ally-webhooks.service";
 import {
@@ -32,6 +33,7 @@ import { UpdateFamilyProfileDto } from "./dto/update-family-profile.dto";
 import { UpdateResourceProfileDto } from "./dto/update-resource-profile.dto";
 import { TrainingService } from "../training/training.service";
 import { ALLY_COURSE_VERSION } from "../training/training-content";
+import { familyNeedsInvitation } from "../reminders/reminder-policy";
 
 @Injectable()
 export class ProfilesService {
@@ -70,13 +72,22 @@ export class ProfilesService {
     if (user.role !== Role.FAMILY) {
       throw new ForbiddenException("Seul un compte famille peut modifier ce profil.");
     }
-    return this.prisma.familyProfile.update({
-      where: { userId: user.sub },
-      data: {
-        ...dto,
-        postalCode: dto.postalCode ? normalizePostalCode(dto.postalCode) : undefined,
-        availability: toJson(dto.availability)
+    return this.prisma.$transaction(async (tx) => {
+      const profile = await tx.familyProfile.update({
+        where: { userId: user.sub },
+        data: {
+          ...dto,
+          postalCode: dto.postalCode ? normalizePostalCode(dto.postalCode) : undefined,
+          availability: toJson(dto.availability)
+        }
+      });
+      if (!familyNeedsInvitation(profile)) {
+        await tx.reminderLog.updateMany({
+          where: { key: "FAMILY", targetId: profile.id, status: "PENDING" },
+          data: { status: "SKIPPED" }
+        });
       }
+      return profile;
     });
   }
 
@@ -193,7 +204,7 @@ export class ProfilesService {
         frontendUrl
       })
     });
-    if (!result.ok) {
+    if (!result.ok && result.error !== "client_delivery_paused") {
       this.logger.warn(`Envoi email profil allié mis à jour échoué pour ${params.to}: ${result.error}`);
     }
   }
@@ -463,7 +474,7 @@ export class ProfilesService {
         frontendUrl
       })
     });
-    if (!result.ok) {
+    if (!result.ok && result.error !== "client_delivery_paused") {
       this.logger.warn(`Envoi email statut admin allié échoué pour ${params.to}: ${result.error}`);
     }
   }
@@ -593,12 +604,15 @@ export class ProfilesService {
   async getResourcePublicOrPremium(resourceId: string, currentUser?: JwtPayload) {
     const resource = await this.prisma.resourceProfile.findUnique({
       where: { id: resourceId },
-      include: { user: true }
+      include: { user: { select: { status: true } } }
     });
     if (!resource) {
       throw new NotFoundException("Allié introuvable.");
     }
     const isPublishedAndVerified =
+      resource.user.status === UserStatus.ACTIVE &&
+      (resource.onboardingState === ResourceOnboardingState.PUBLISHED ||
+        resource.onboardingState === ResourceOnboardingState.VERIFIED) &&
       resource.publishStatus === ResourcePublishStatus.PUBLISHED &&
       resource.verificationStatus === ResourceVerificationStatus.VERIFIED &&
       !resource.isInternalTest;
@@ -606,29 +620,10 @@ export class ProfilesService {
     if (!isPublishedAndVerified && !isAdmin) {
       throw new NotFoundException("Allié introuvable.");
     }
-    const canContact = await this.canContactResource(currentUser);
-    const premium = await this.canSeeSensitiveResourceInfo(currentUser);
+    const premium = isAdmin || (currentUser?.role === Role.FAMILY &&
+      await this.subscriptionAccessService.hasActiveFamilySubscription(currentUser.sub));
+    const canContact = premium && !isAdmin && currentUser?.sub !== resource.userId;
     return premium ? this.toResourcePremiumView(resource, canContact) : this.toResourcePublicView(resource, canContact);
-  }
-
-  private async canSeeSensitiveResourceInfo(currentUser?: JwtPayload): Promise<boolean> {
-    if (!currentUser) {
-      return false;
-    }
-    if (currentUser.role === Role.ADMIN) {
-      return true;
-    }
-    if (currentUser.role !== Role.FAMILY) {
-      return false;
-    }
-    return this.subscriptionAccessService.hasActiveFamilySubscription(currentUser.sub);
-  }
-
-  private async canContactResource(currentUser?: JwtPayload): Promise<boolean> {
-    if (!currentUser || currentUser.role !== Role.FAMILY) {
-      return false;
-    }
-    return this.subscriptionAccessService.hasActiveFamilySubscription(currentUser.sub);
   }
 
   private toResourcePublicView(resource: Prisma.ResourceProfileGetPayload<{ include: { user: true } }> | any, canContact = false) {

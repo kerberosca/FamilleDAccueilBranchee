@@ -255,7 +255,7 @@ describe("Smoke e2e", () => {
       .set("Content-Encoding", "gzip")
       .serialize((value) => value)
       .send(malformed);
-    expect([400, 500]).toContain(response.status);
+    expect(response.status).toBe(400);
     await new Promise<void>((resolve) => setImmediate(resolve));
     await request(app.getHttpServer()).get("/api/v1/health").expect(200);
   });
@@ -483,6 +483,15 @@ describe("Smoke e2e", () => {
     expect(res.body.contactEmail).toBeUndefined();
     expect(res.body.contactPhone).toBeUndefined();
     expect(res.body.canContact).toBe(false);
+    expect(res.headers["cache-control"]).toBe("private, no-store");
+    expect(res.headers.vary).toContain("Authorization");
+  });
+
+  it("refuse une recherche locale sans préfixe valide et accepte une séparation usuelle", async () => {
+    await request(app.getHttpServer()).get("/api/v1/search/resources?postalCode=%20").expect(400);
+    await request(app.getHttpServer()).get("/api/v1/search/resources?postalCode=H").expect(400);
+    const valid = await request(app.getHttpServer()).get("/api/v1/search/resources?postalCode=h2x%201y4").expect(200);
+    expect(valid.body.totalFound).toBeGreaterThan(0);
   });
 
   /** R2 / charge visiteur : pas de 401 sur la recherche publique (pas de refresh côté client dans ce scénario). */
@@ -1976,6 +1985,8 @@ describe("Smoke e2e", () => {
         customerId: customer.stripeCustomerId,
         billingReference: customer.billingReference,
         status: "canceled",
+        cancelAtPeriodEnd: true,
+        cancelAt: periodEnd,
         canceledAt: Math.floor(Date.now() / 1000)
       })
     );
@@ -1989,6 +2000,19 @@ describe("Smoke e2e", () => {
       .set("Authorization", `Bearer ${familyToken.accessToken}`)
       .expect(200);
     expect(afterEnd.body.limitedPreview).toBe(true);
+    const where = { stripeSubscriptionId: "sub_cancellation_cycle" };
+    await expect(prisma.subscription.findUnique({ where })).resolves.toMatchObject({
+      status: SubscriptionStatus.CANCELED,
+      cancelAtPeriodEnd: false
+    });
+
+    // Un ancien dossier peut encore avoir le drapeau en base avant sa prochaine synchronisation.
+    await prisma.subscription.update({ where, data: { cancelAtPeriodEnd: true } });
+    const historical = await request(app.getHttpServer())
+      .get("/api/v1/billing/family/subscription")
+      .set("Authorization", `Bearer ${familyToken.accessToken}`)
+      .expect(200);
+    expect(historical.body).toMatchObject({ status: "CANCELED", cancelAtPeriodEnd: false, hasPremiumAccess: false });
   });
 
   it("réserve le statut Famille test à l'administration et le journalise", async () => {
@@ -2387,6 +2411,16 @@ describe("Smoke e2e", () => {
     }
     const ownerFamilyToken = (await auth.issueTokensForUser(owner.id)).accessToken;
     const otherFamilyToken = (await auth.issueTokensForUser(otherFamily.id)).accessToken;
+    const ownProfile = await request(app.getHttpServer()).get(`/api/v1/profiles/resource/${owner.resourceProfile!.id}`)
+      .set("Authorization", `Bearer ${ownerFamilyToken}`).expect(200);
+    expect(ownProfile.body.canContact).toBe(false);
+    // Le mode TEST de Stripe bloque le portail réel et les nouveaux débits, pas les droits déjà acquis.
+    const summary = await request(app.getHttpServer()).get("/api/v1/billing/family/subscription")
+      .set("Authorization", `Bearer ${otherFamilyToken}`).expect(200);
+    expect(summary.body).toMatchObject({ hasPremiumAccess: true, canManage: false });
+    await request(app.getHttpServer()).post("/api/v1/messaging/conversations")
+      .set("Authorization", `Bearer ${otherFamilyToken}`)
+      .send({ resourceProfileId: owner.resourceProfile!.id, initialMessage: "   " }).expect(400);
     await request(app.getHttpServer()).post("/api/v1/messaging/conversations")
       .set("Authorization", `Bearer ${ownerFamilyToken}`)
       .send({ resourceProfileId: owner.resourceProfile!.id, initialMessage: "À moi-même" }).expect(403);
@@ -2395,13 +2429,28 @@ describe("Smoke e2e", () => {
       .send({ resourceProfileId: owner.resourceProfile!.id, initialMessage: "Bonjour allié" }).expect(201);
     const allyToken = await request(app.getHttpServer()).post("/api/v1/auth/active-role")
       .set("Authorization", `Bearer ${ownerFamilyToken}`).send({ role: Role.RESOURCE }).expect(201);
+    const oldDate = new Date(0);
+    await prisma.conversation.update({ where: { id: conversation.body.id }, data: { updatedAt: oldDate } });
     const reply = await request(app.getHttpServer()).post(`/api/v1/messaging/conversations/${conversation.body.id}/messages`)
       .set("Authorization", `Bearer ${allyToken.body.accessToken}`)
       .send({ content: "Bonjour famille" }).expect(201);
+    expect(new Date(reply.body.updatedAt).getTime()).toBeGreaterThan(oldDate.getTime());
     expectMessageWithRole(reply.body, "Bonjour allié", Role.FAMILY);
     expectMessageWithRole(reply.body, "Bonjour famille", Role.RESOURCE);
     const rows = await prisma.message.findMany({ where: { conversationId: conversation.body.id }, orderBy: { createdAt: "asc" } });
     expect(rows.map((row) => row.senderRole)).toEqual([Role.FAMILY, Role.RESOURCE]);
+    await prisma.user.update({ where: { id: owner.id }, data: { status: UserStatus.BANNED } });
+    const results = await request(app.getHttpServer()).get("/api/v1/search/resources?postalCode=H2X")
+      .set("Authorization", `Bearer ${otherFamilyToken}`).expect(200);
+    expect(results.body.results.map((row: { id: string }) => row.id)).not.toContain(owner.resourceProfile!.id);
+    await request(app.getHttpServer()).get(`/api/v1/profiles/resource/${owner.resourceProfile!.id}`)
+      .set("Authorization", `Bearer ${otherFamilyToken}`).expect(404);
+    await request(app.getHttpServer()).post("/api/v1/messaging/conversations")
+      .set("Authorization", `Bearer ${otherFamilyToken}`)
+      .send({ resourceProfileId: owner.resourceProfile!.id, initialMessage: "Nouvel échange" }).expect(404);
+    await request(app.getHttpServer()).post(`/api/v1/messaging/conversations/${conversation.body.id}/messages`)
+      .set("Authorization", `Bearer ${otherFamilyToken}`).send({ content: "Nouvelle réponse" }).expect(404);
+    expect(await prisma.message.count({ where: { conversationId: conversation.body.id } })).toBe(2);
   });
 
   it("supprime les deux profils lorsque leur titulaire supprime son compte", async () => {
@@ -3213,6 +3262,19 @@ describe("Smoke e2e", () => {
       }
     });
 
+    it("refuse la messagerie tant que la candidature n’a pas créé de profil allié", async () => {
+      const draft = await prisma.user.create({ data: {
+        email: "candidature@messaging.test",
+        passwordHash: "hash",
+        role: Role.RESOURCE,
+        status: UserStatus.ACTIVE,
+        emailVerifiedAt: new Date()
+      } });
+      const { accessToken } = await app.get(AuthService).issueTokensForUser(draft.id);
+      await request(app.getHttpServer()).get("/api/v1/messaging/conversations")
+        .set("Authorization", `Bearer ${accessToken}`).expect(403);
+    });
+
     it.each([
       ["Famille", Role.FAMILY, Role.ADMIN, "stale-family@messaging.test"],
       ["Allie", Role.RESOURCE, Role.FAMILY, "stale-resource@messaging.test"],
@@ -3230,7 +3292,17 @@ describe("Smoke e2e", () => {
           passwordHash: "hash",
           role: originalRole,
           status: UserStatus.ACTIVE,
-          emailVerifiedAt: new Date()
+          emailVerifiedAt: new Date(),
+          // Un compte allié sans profil est une candidature en cours, sans accès à la messagerie.
+          resourceProfile: originalRole === Role.RESOURCE ? {
+            create: {
+              displayName: "Allié contrôle de session",
+              postalCode: "H2X1Y4",
+              city: "Montréal",
+              region: "QC",
+              skillsTags: []
+            }
+          } : undefined
         }
       });
       const { accessToken } = await authService.issueTokensForUser(user.id);
@@ -3744,7 +3816,7 @@ describe("Smoke e2e", () => {
     expect(stored).toBe(1);
     expect(successEmails).toBe(1);
     expect(activeReminders).toBe(0);
-  });
+  }, 30000);
 
   it("bloque une nouvelle publication tant que la formation n'est pas réussie", async () => {
     const adminToken = await loginAs("ADMIN");

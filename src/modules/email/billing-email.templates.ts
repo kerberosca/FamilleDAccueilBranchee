@@ -1,3 +1,5 @@
+import { logoCid } from "./email-logo";
+
 export type FamilyBillingEmailKind =
   | "PAYMENT_RECEIPT"
   | "PAYMENT_FAILED"
@@ -137,7 +139,7 @@ export function buildFamilyBillingEmail(input: FamilyBillingEmailInput): { subje
 <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px;border:1px solid #e2e1ed;border-radius:22px;overflow:hidden;background:#fff;">
 ${preview}
 <tr><td class="header" style="padding:26px 32px;background:#15112c;border-bottom:4px solid #48cce1;">
-<table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr><td width="60" style="vertical-align:middle;"><img src="${escape(account.origin + "/images/logo.png")}" alt="FAB" width="52" height="52" style="display:block;border:0;object-fit:contain;"></td><td style="padding-left:12px;vertical-align:middle;"><div style="color:#fff;font-size:24px;font-weight:800;letter-spacing:1px;">FAB</div><div style="color:#c7c2dc;font-size:12px;line-height:1.7;">Famille d’accueil branchée</div></td><td align="right" style="font-size:10px;color:#83deeb;letter-spacing:1.5px;line-height:1.6;">VOTRE<br>ABONNEMENT</td></tr></table>
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr><td width="60" style="vertical-align:middle;"><img src="${logoCid}" alt="FAB" width="52" height="52" style="display:block;border:0;object-fit:contain;"></td><td style="padding-left:12px;vertical-align:middle;"><div style="color:#fff;font-size:24px;font-weight:800;letter-spacing:1px;">FAB</div><div style="color:#c7c2dc;font-size:12px;line-height:1.7;">Famille d’accueil branchée</div></td><td align="right" style="font-size:10px;color:#83deeb;letter-spacing:1.5px;line-height:1.6;">VOTRE<br>ABONNEMENT</td></tr></table>
 </td></tr>
 <tr><td class="content" style="padding:36px 32px 32px;">
 <span style="display:inline-block;border:1px solid #dce9e4;background:#f3f9f6;border-radius:30px;padding:7px 11px;font-size:11px;font-weight:700;color:${message.color};">${escape(message.status)}</span>

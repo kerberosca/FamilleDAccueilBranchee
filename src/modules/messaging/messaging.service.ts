@@ -47,7 +47,7 @@ const conversationDetailSelect = {
       senderUserId: true,
       senderRole: true
     },
-    orderBy: { createdAt: "asc" }
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }]
   }
 } satisfies Prisma.ConversationSelect;
 
@@ -86,10 +86,11 @@ export class MessagingService {
         verificationStatus: true,
         onboardingState: true,
         isInternalTest: true,
+        user: { select: { status: true } },
         userId: true
       }
     });
-    if (!resource) {
+    if (!resource || resource.user.status !== UserStatus.ACTIVE) {
       throw new NotFoundException("Allié introuvable.");
     }
     if (resource.userId === currentUser.sub) {
@@ -105,29 +106,24 @@ export class MessagingService {
       throw new NotFoundException("Allié introuvable.");
     }
 
-    const conversation = await this.prisma.conversation.upsert({
-      where: {
-        familyId_resourceId: {
-          familyId: family.id,
-          resourceId: resource.id
-        }
-      },
-      update: {},
-      create: {
-        familyId: family.id,
-        resourceId: resource.id
-      },
-      select: { id: true }
-    });
-
-    await this.prisma.message.create({
-      data: {
-        conversationId: conversation.id,
-        senderUserId: currentUser.sub,
-        senderRole: Role.FAMILY,
-        content: dto.initialMessage
-      },
-      select: { id: true }
+    const participants = { familyId: family.id, resourceId: resource.id };
+    const conversation = await this.prisma.$transaction(async (tx) => {
+      const thread = await tx.conversation.upsert({
+        where: { familyId_resourceId: participants },
+        update: { updatedAt: new Date() },
+        create: participants,
+        select: { id: true }
+      });
+      await tx.message.create({
+        data: {
+          conversationId: thread.id,
+          senderUserId: currentUser.sub,
+          senderRole: Role.FAMILY,
+          content: dto.initialMessage
+        },
+        select: { id: true }
+      });
+      return thread;
     });
 
     return this.findAccessibleConversationDetail(currentUser, conversation.id);
@@ -148,23 +144,36 @@ export class MessagingService {
     if (currentUser.role === Role.ADMIN) {
       throw new ForbiddenException("Les comptes administrateur ont un accès en lecture seule aux conversations");
     }
-    const conversation = await this.findAccessibleConversationDetail(currentUser, conversationId);
+    const conversation = await this.prisma.conversation.findFirst({
+      where: {
+        id: conversationId,
+        ...this.buildParticipantWhere(currentUser),
+        ...(currentUser.role === Role.FAMILY
+          ? { resource: { user: { status: UserStatus.ACTIVE } } }
+          : { family: { user: { status: UserStatus.ACTIVE } } })
+      },
+      select: { id: true }
+    });
+    if (!conversation) throw new NotFoundException("Conversation introuvable.");
     if (currentUser.role === Role.FAMILY) {
       const premium = await this.subscriptionAccessService.hasActiveFamilySubscription(currentUser.sub);
       if (!premium) {
         throw new ForbiddenException("Votre abonnement famille a expiré.");
       }
     }
-    await this.prisma.message.create({
+    const updated = await this.prisma.conversation.update({
+      where: { id: conversation.id },
       data: {
-        conversationId: conversation.id,
-        senderUserId: currentUser.sub,
-        senderRole: currentUser.role,
-        content: dto.content
+        updatedAt: new Date(),
+        messages: { create: {
+          senderUserId: currentUser.sub,
+          senderRole: currentUser.role,
+          content: dto.content
+        } }
       },
-      select: { id: true }
+      select: conversationDetailSelect
     });
-    return this.findAccessibleConversationDetail(currentUser, conversationId);
+    return this.toConversationDetailView(updated);
   }
 
   async getConversationById(currentUser: JwtPayload, conversationId: string) {

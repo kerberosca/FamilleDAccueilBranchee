@@ -6,7 +6,8 @@ import {
   ResourcePublishStatus,
   ResourceServiceDeliveryMode,
   ResourceVerificationStatus,
-  Role
+  Role,
+  UserStatus
 } from "@prisma/client";
 import { JwtPayload } from "../../common/types/jwt-payload.type";
 import { PrismaService } from "../../prisma/prisma.service";
@@ -34,6 +35,7 @@ export class SearchService {
     const isRemoteSearch = deliveryMode === ResourceServiceDeliveryMode.REMOTE;
 
     const where: Prisma.ResourceProfileWhereInput = {
+      user: { status: UserStatus.ACTIVE },
       publishStatus: ResourcePublishStatus.PUBLISHED,
       verificationStatus: ResourceVerificationStatus.VERIFIED,
       onboardingState: { in: [ResourceOnboardingState.VERIFIED, ResourceOnboardingState.PUBLISHED] },
@@ -58,7 +60,12 @@ export class SearchService {
 
     const allPostalMatches = await this.prisma.resourceProfile.findMany({
       where,
-      orderBy: [{ averageRating: "desc" }, { createdAt: "desc" }]
+      orderBy: [{ averageRating: "desc" }, { createdAt: "desc" }, { id: "asc" }],
+      select: {
+        id: true, displayName: true, city: true, region: true, skillsTags: true,
+        averageRating: true, hourlyRate: true, rateType: true, serviceDeliveryMode: true,
+        postalCode: premium, bio: premium, contactEmail: premium, contactPhone: premium
+      }
     });
     const matchingResources =
       tags.length > 0

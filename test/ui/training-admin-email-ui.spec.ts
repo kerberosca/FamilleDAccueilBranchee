@@ -1,22 +1,16 @@
 import { expect, test } from "@playwright/test";
 
-const API_ROOT = "http://127.0.0.1:3000/api/v1";
 const ADMIN_TOKEN = "header.eyJyb2xlIjoiQURNSU4ifQ.signature";
 
 test("confirme l'adresse puis active et met en pause les courriels d'un seul allié", async ({ page }) => {
   let enabledAt: string | null = null;
   const requestedActions: string[] = [];
 
-  await page.addInitScript(
-    ({ token }) => {
-      window.localStorage.setItem("fab.dev.access_token", token);
-      window.localStorage.setItem("fab-cookie-notice-seen", "1");
-    },
-    { token: ADMIN_TOKEN }
-  );
-  await page.route(`${API_ROOT}/**`, async (route) => {
+  await page.addInitScript(() => window.localStorage.setItem("fab-cookie-notice-seen", "1"));
+  await page.route("**/api/v1/**", async (route) => {
     const url = new URL(route.request().url());
     const path = url.pathname;
+    if (path.endsWith("/auth/refresh")) return route.fulfill({ json: { accessToken: ADMIN_TOKEN } });
     if (path.endsWith("/users/me")) {
       await route.fulfill({ json: { id: "admin-ui", email: "admin@local.test", role: "ADMIN", status: "ACTIVE" } });
       return;
@@ -73,7 +67,7 @@ test("confirme l'adresse puis active et met en pause les courriels d'un seul all
               lastActivityAt: null,
               completedAt: null,
               emailVerified: true,
-              isInternalTest: true,
+              isInternalTest: url.searchParams.get("testProfile") === "only",
               emailAutomationEnabledAt: enabledAt,
               attemptsUsed: 0,
               attemptsRemaining: 3,
@@ -104,6 +98,9 @@ test("confirme l'adresse puis active et met en pause les courriels d'un seul all
   await page.getByRole("button", { name: "Parcours alliés" }).click();
   await page.getByLabel("Type de parcours").selectOption("only");
   await expect(page.getByText("Test interne", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Activer les courriels" })).toBeDisabled();
+  await page.getByLabel("Type de parcours").selectOption("exclude");
+  await expect(page.getByText("Test interne", { exact: true })).toHaveCount(0);
   await expect(page.getByText("Courriels verrouillés", { exact: true })).toBeVisible();
 
   page.once("dialog", async (dialog) => {

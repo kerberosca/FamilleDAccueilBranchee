@@ -1,5 +1,6 @@
 import { Injectable, Logger } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
+import { clientDeliveryPaused } from "../email/client-delivery";
 import { AllyType, BackgroundCheckStatus, ResourceOnboardingState, ResourcePublishStatus, ResourceVerificationStatus } from "@prisma/client";
 
 export type AllyWebhookEvent = "ally.application.created" | "ally.application.updated" | "ally.application.moderated";
@@ -48,6 +49,7 @@ export class AllyWebhooksService {
   constructor(private readonly configService: ConfigService) {}
 
   async sendApplicationEvent(event: AllyWebhookEvent, resource: AllyWebhookResource) {
+    if (clientDeliveryPaused(this.configService)) return;
     const url = (this.configService.get<string>("N8N_ALLY_WEBHOOK_URL", "") ?? "").trim();
     const secret = (this.configService.get<string>("N8N_ALLY_WEBHOOK_SECRET", "") ?? "").trim();
 

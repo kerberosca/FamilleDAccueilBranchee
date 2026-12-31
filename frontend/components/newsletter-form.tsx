@@ -82,8 +82,7 @@ export function NewsletterForm({ congress = false }: { congress?: boolean }) {
       <div role="status" className="mt-6 rounded-2xl border border-[#b8d7c0] bg-[#f0f9f2] p-6 text-[#234c31]">
         <p className="text-lg font-semibold">Merci de votre intérêt pour FAB !</p>
         <p className="mt-2 text-sm leading-6">
-          Votre inscription à l’infolettre est enregistrée. Si vous venez de vous inscrire, votre courriel de
-          bienvenue arrivera bientôt. Vous recevrez les nouvelles et les détails du lancement en primeur.
+          Votre inscription à l’infolettre est enregistrée. Vous recevrez les nouvelles et les détails du lancement en primeur.
         </p>
       </div>
     );

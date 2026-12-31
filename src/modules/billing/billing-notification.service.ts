@@ -13,6 +13,7 @@ import { randomUUID } from "crypto";
 import Stripe from "stripe";
 import { PrismaService } from "../../prisma/prisma.service";
 import { EmailService } from "../email/email.service";
+import { clientDeliveryPaused, clientDeliveryStart } from "../email/client-delivery";
 import { buildFamilyBillingEmail } from "../email/billing-email.templates";
 import { StripeService } from "./stripe.service";
 
@@ -40,7 +41,7 @@ export class BillingNotificationService implements OnModuleInit, OnModuleDestroy
   ) {}
 
   onModuleInit() {
-    if (!this.enabled() || this.config.get<string>("NODE_ENV") === "test") return;
+    if (!this.enabled() || clientDeliveryPaused(this.config) || this.config.get<string>("NODE_ENV") === "test") return;
     this.timer = setInterval(() => { void this.processDueNotifications().catch(() => this.logger.warn("File de courriels financiers temporairement indisponible.")); }, 60_000);
     this.timer.unref();
   }
@@ -134,20 +135,32 @@ export class BillingNotificationService implements OnModuleInit, OnModuleDestroy
 
   /** Public for operational jobs/tests. CAS leases also protect multiple API instances. */
   async processDueNotifications() {
-    if (!this.enabled() || this.running) return;
+    if (!this.enabled() || this.running || clientDeliveryPaused(this.config)) return;
     this.running = true;
     try {
       const now = new Date();
+      const start = clientDeliveryStart(this.config);
+      // Le suivi des webhooks reste actif pendant la pause. Une notification historique,
+      // y compris celle d’un événement reçu en retard, ne doit pas repartir au redémarrage.
+      if (start) await this.prisma.familyBillingNotification.updateMany({
+        where: {
+          status: { in: [Status.PENDING, Status.PROCESSING] },
+          OR: [{ sourceEventAt: { lt: start } }, { nextAttemptAt: { lt: start } }]
+        },
+        data: { status: Status.SUPPRESSED, suppressedReason: "before_delivery_start", lockedAt: null, lockToken: null }
+      });
       await this.prisma.familyBillingNotification.updateMany({
         where: { status: { in: [Status.PENDING, Status.PROCESSING] }, expiresAt: { lte: now } },
         data: { status: Status.FAILED, lastErrorCode: "delivery_window_expired", lockedAt: null, lockToken: null }
       });
-      const due = { expiresAt: { gt: now }, attempts: { lt: MAX_ATTEMPTS }, OR: [
+      const due = { ...(start && { sourceEventAt: { gte: start }, nextAttemptAt: { gte: start } }),
+        expiresAt: { gt: now }, attempts: { lt: MAX_ATTEMPTS }, OR: [
         { status: Status.PENDING, nextAttemptAt: { lte: now } },
         { status: Status.PROCESSING, lockedAt: { lt: new Date(now.getTime() - LEASE_MS) } }
       ] };
       const candidates = await this.prisma.familyBillingNotification.findMany({ where: due, orderBy: { nextAttemptAt: "asc" }, take: 25, select: { id: true } });
       for (const candidate of candidates) {
+        if (clientDeliveryPaused(this.config)) break;
         const lockToken = randomUUID();
         const claim = await this.prisma.familyBillingNotification.updateMany({ where: { id: candidate.id, ...due }, data: { status: Status.PROCESSING, lockedAt: new Date(), lockToken, attempts: { increment: 1 } } });
         if (claim.count !== 1) continue;
@@ -167,6 +180,12 @@ export class BillingNotificationService implements OnModuleInit, OnModuleDestroy
       if (!frozen || frozen.to !== envelope.to) throw new SuppressNotification("recipient_changed");
       const prepared = await this.prisma.familyBillingNotification.updateMany({ where: { ...owned, expiresAt: { gt: new Date() } }, data: { deliverySnapshot: frozen as Prisma.InputJsonValue } });
       if (prepared.count !== 1) return;
+      if (clientDeliveryPaused(this.config)) {
+        await this.prisma.familyBillingNotification.updateMany({
+          where: owned, data: { status: Status.PENDING, attempts: { decrement: 1 }, lockedAt: null, lockToken: null }
+        });
+        return;
+      }
       // Every retry uses the exact same provider payload, including sender and HTML.
       const result = await this.email.send({ ...frozen, sensitive: true, idempotencyKey: `fab-billing-${job.environment}-${job.id}` });
       if (!result.ok) throw new Error("email_delivery_failed");

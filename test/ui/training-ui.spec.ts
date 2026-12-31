@@ -1,6 +1,6 @@
 import { expect, Page, test } from "@playwright/test";
 
-const API_ROOT = "http://127.0.0.1:3000/api/v1";
+const API_ROOT = "**/api/v1";
 const RESOURCE_TOKEN = "header.eyJyb2xlIjoiUkVTT1VSQ0UifQ.signature";
 
 type LessonSummary = {
@@ -70,13 +70,8 @@ function lesson(number: number) {
 async function prepareTrainingPage(page: Page, initialCourse = course()) {
   let currentCourse = initialCourse;
 
-  await page.addInitScript(
-    ({ token }) => {
-      window.localStorage.setItem("fab.dev.access_token", token);
-      window.localStorage.setItem("fab-cookie-notice-seen", "1");
-    },
-    { token: RESOURCE_TOKEN }
-  );
+  await page.addInitScript(() => window.localStorage.setItem("fab-cookie-notice-seen", "1"));
+  await page.route(`${API_ROOT}/auth/refresh`, route => route.fulfill({ json: { accessToken: RESOURCE_TOKEN } }));
 
   await page.route("https://player.vimeo.com/**", (route) =>
     route.fulfill({ status: 200, contentType: "text/html", body: "<html><body>Vidéo simulée</body></html>" })

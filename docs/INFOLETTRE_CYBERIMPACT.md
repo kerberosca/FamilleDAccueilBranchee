@@ -1,3 +1,5 @@
+> **Archive du fonctionnement antérieur.** Ne pas réactiver les scénarios ni les anciens formulaires. Pour le nouveau module, voir [Communications](COMMUNICATIONS.md) et [Reprise des contacts](REPRISE_FAB.md).
+
 # Infolettre FAB — formulaire natif et Cyberimpact
 
 Les pages `/infolettre` et `/infolettre/congres` affichent un formulaire FAB avec prénom et courriel. Le serveur FAB ajoute le contact directement via l’API Cyberimpact : aucun appel à `optin` et aucun envoi de courriel par FAB. Le scénario Cyberimpact 45 envoie le seul bienvenue FAB.

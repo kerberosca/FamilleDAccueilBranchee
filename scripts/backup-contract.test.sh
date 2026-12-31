@@ -68,5 +68,9 @@ up_line="$(grep -nF 'docker-compose.prod.yml up -d' "$deploy" | cut -d: -f1)"
 [[ "$build_line" -lt "$migrate_line" ]]
 [[ "$migrate_line" -lt "$up_line" ]]
 
-bash -n "$guard" "$backup" "$deploy"
+app_build="$(grep -nF '}" build api' "$deploy" | cut -d: -f1)"
+app_migrate="$(grep -nF 'run --rm --no-deps -T api npx prisma migrate deploy' "$deploy" | cut -d: -f1)"
+app_up="$(grep -nF 'up -d --no-build --no-deps --wait' "$deploy" | cut -d: -f1)"
+[[ "$guard_line" -lt "$app_build" && "$app_build" -lt "$app_migrate" && "$app_migrate" -lt "$app_up" ]]
+for script in "$guard" "$backup" "$deploy"; do bash -n "$script"; done
 printf 'backup_guard_contract=PASS application=fab\n'

@@ -15,7 +15,7 @@ async function mockFamilySession(page: Page, context: BrowserContext, baseURL: s
     const request = route.request();
     const path = new URL(request.url()).pathname.replace("/api/v1", "");
     if (path === "/auth/refresh") {
-      refreshRequests.push(request.headers().cookie ?? "");
+      refreshRequests.push((await request.headerValue("cookie")) ?? "");
       await route.fulfill({ json: { accessToken: FAMILY_TOKEN } });
     } else if (path === "/users/me") {
       await route.fulfill({ json: { id: "family-session-ui", role: "FAMILY", status: "ACTIVE", availableRoles: ["FAMILY"] } });

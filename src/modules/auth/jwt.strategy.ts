@@ -16,7 +16,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     });
   }
 
-  async validate(payload: JwtPayload): Promise<JwtPayload> {
+  async validate(payload: JwtPayload): Promise<JwtPayload & { draftOnly: boolean }> {
     const user = await this.prisma.user.findUnique({
       where: { id: payload.sub },
       select: { email: true, status: true, role: true, familyProfile: { select: { id: true } }, resourceProfile: { select: { id: true } } }
@@ -30,6 +30,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     if (!allowed || user.status !== UserStatus.ACTIVE) {
       throw new ForbiddenException("Votre session ne correspond plus à votre compte.");
     }
-    return { sub: payload.sub, role: payload.role, status: user.status, email: user.email };
+    const draftOnly = user.role === Role.RESOURCE && !user.resourceProfile && !user.familyProfile;
+    return { sub: payload.sub, role: payload.role, status: user.status, email: user.email, draftOnly };
   }
 }

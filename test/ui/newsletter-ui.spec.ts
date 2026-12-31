@@ -9,12 +9,11 @@ test.beforeEach(async ({ page }) => {
   } }));
 });
 
-test("l’infolettre reste l’action principale et présente deux champs", async ({ page }) => {
+test("l’infolettre est accessible depuis la navigation et présente deux champs", async ({ page }) => {
   await page.goto("/");
-  const hero = page.locator("main section").first();
-  await expect(hero.getByRole("link", { name: "Soyez informé du lancement" })).toBeVisible();
-  await expect(page.getByRole("link", { name: "Infolettre" }).first()).toHaveAttribute("href", "/infolettre");
-  await hero.getByRole("link", { name: "Soyez informé du lancement" }).click();
+  const newsletterLink = page.getByRole("banner").getByRole("link", { name: "Infolettre", exact: true });
+  await expect(newsletterLink).toHaveAttribute("href", "/infolettre");
+  await newsletterLink.click();
   await expect(page).toHaveURL(/\/infolettre$/);
   await expect(page.getByLabel("Prénom", { exact: true })).toBeVisible();
   await expect(page.getByLabel("Adresse courriel", { exact: true })).toBeVisible();

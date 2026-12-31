@@ -38,9 +38,12 @@ function MessagesContent() {
 
   useEffect(() => {
     if (isAuthLoading || !accessToken) return;
+    let cancelled = false;
     const run = async () => {
       setLoading(true);
       setError(null);
+      setMe(null);
+      setConversations([]);
       try {
         const meData = await apiGet<MeResponse>("/users/me", { token: accessToken });
         const [convData, subscription] = await Promise.all([
@@ -49,17 +52,21 @@ function MessagesContent() {
             ? apiGet<FamilySubscriptionSummary>("/billing/family/subscription", { token: accessToken })
             : Promise.resolve(null),
         ]);
+        if (cancelled) return;
         setMe(meData);
         setFamilySubscription(subscription);
         setConversations(Array.isArray(convData) ? convData : []);
       } catch (e) {
-        setError(e instanceof Error ? e.message : "Erreur lors du chargement.");
+        if (!cancelled) setError(e instanceof Error ? e.message : "Erreur lors du chargement.");
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     };
     void run();
+    return () => { cancelled = true; };
   }, [accessToken, isAuthLoading]);
+
+  useEffect(() => { setInitialMessage(""); }, [contactResourceId]);
 
   const onSubmitNewConversation = async (e: FormEvent) => {
     e.preventDefault();
@@ -127,6 +134,8 @@ function MessagesContent() {
                   <textarea
                     className="min-h-28 w-full rounded-md border border-[#4f476f] bg-[#0f0b24] px-3 py-2 text-sm text-slate-100 placeholder:text-[#8b84ad] focus:border-[#6f8fe2] focus:outline-none focus:ring-1 focus:ring-[#6f8fe2]/35"
                     placeholder="Votre message initial…"
+                    aria-label="Votre message initial"
+                    disabled={sending}
                     value={initialMessage}
                     onChange={(e) => setInitialMessage(e.target.value)}
                     required
@@ -134,7 +143,7 @@ function MessagesContent() {
                   <div className="flex flex-wrap gap-2">
                     <Button
                       type="submit"
-                      disabled={sending}
+                      disabled={sending || !initialMessage.trim()}
                       className="!rounded-xl !bg-[#3567b7] !font-semibold hover:!bg-[#2f5da6]"
                     >
                       {sending ? "Envoi…" : "Envoyer et ouvrir la conversation"}
@@ -161,7 +170,7 @@ function MessagesContent() {
 
           <Card className="space-y-3 border-[#4e4771] bg-[#171134]/75 backdrop-blur-sm">
             <h2 className="text-lg font-medium text-white">Conversations</h2>
-            {conversations.length === 0 && !loading ? (
+            {conversations.length === 0 && !loading && !error ? (
               <p className="text-sm text-slate-300">Aucune conversation.</p>
             ) : (
               <ul className="space-y-2">

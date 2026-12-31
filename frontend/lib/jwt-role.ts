@@ -1,6 +1,11 @@
 export type UserRole = "ADMIN" | "FAMILY" | "RESOURCE";
 
 export function getRoleFromAccessToken(accessToken: string | null): UserRole | null {
+  const payload = getSessionInfo(accessToken);
+  return payload && !payload.draftOnly && isUserRole(payload.role) ? payload.role : null;
+}
+
+export function getSessionInfo(accessToken: string | null) {
   if (!accessToken || typeof window === "undefined") return null;
 
   try {
@@ -8,8 +13,7 @@ export function getRoleFromAccessToken(accessToken: string | null): UserRole | n
     if (!payloadPart) return null;
     const normalized = payloadPart.replace(/-/g, "+").replace(/_/g, "/");
     const padded = normalized.padEnd(Math.ceil(normalized.length / 4) * 4, "=");
-    const payload = JSON.parse(window.atob(padded)) as { role?: string };
-    return isUserRole(payload.role) ? payload.role : null;
+    return JSON.parse(window.atob(padded)) as { sub?: string; role?: string; draftOnly?: boolean };
   } catch {
     return null;
   }

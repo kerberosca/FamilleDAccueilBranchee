@@ -45,6 +45,7 @@ import {
 } from "./ally-registration.validation";
 import { RegisterDto } from "./dto/register.dto";
 import { AddRoleDto } from "./dto/add-role.dto";
+import { draftCutoff, DRAFT_CONFLICT, retireAllyDraft } from "./ally-draft.service";
 
 const PASSWORD_RESET_TOKEN_TTL_MS = 60 * 60 * 1000; // 1 h
 const EMAIL_VERIFICATION_TOKEN_TTL_MS = 24 * 60 * 60 * 1000; // 24 h
@@ -170,32 +171,45 @@ export class AuthService {
     if (!user || user.status !== UserStatus.ACTIVE || user.role === Role.ADMIN) {
       throw new ForbiddenException("Ce compte ne peut pas ajouter d'espace.");
     }
+    const draftOnly = user.role === Role.RESOURCE && !user.resourceProfile && !user.familyProfile && Boolean(user.emailVerifiedAt);
     if ((user.role === Role.FAMILY && !user.familyProfile) ||
-      (user.role === Role.RESOURCE && !user.resourceProfile)) {
+      (user.role === Role.RESOURCE && !user.resourceProfile && !draftOnly)) {
       throw new ForbiddenException("Le profil initial de ce compte est introuvable.");
     }
     if (input.role === Role.FAMILY ? user.familyProfile : user.resourceProfile) {
       throw new ConflictException("Cet espace existe déjà dans votre compte.");
     }
-    if (input.role === Role.RESOURCE) {
-      // Validate the complete candidature before any database write.
-      buildResourceProfile(input);
-    }
+    const resource = input.role === Role.RESOURCE ? buildResourceProfile(input) : undefined;
     let created;
     try {
-      created = await this.prisma.user.update({
-        where: { id: userId },
-        data: input.role === Role.FAMILY
-          ? { familyProfile: { create: {
+      created = await this.prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${userId} FOR UPDATE`;
+        if (resource) {
+          if (input.draftUpdatedAt) {
+            const draft = await tx.allyDraft.findUnique({ where: { userId }, select: { updatedAt: true } });
+            if (!draft || draft.updatedAt <= draftCutoff() || draft.updatedAt.toISOString() !== input.draftUpdatedAt) {
+              throw new ConflictException(DRAFT_CONFLICT);
+            }
+          }
+          await tx.resourceProfile.create({ data: { ...resource, userId } });
+          await retireAllyDraft(tx, userId);
+          return tx.user.findUniqueOrThrow({ where: { id: userId }, include: { resourceProfile: true } });
+        }
+        return tx.user.update({
+          where: { id: userId },
+          data: {
+            ...(draftOnly ? { role: Role.FAMILY } : {}),
+            familyProfile: { create: {
               displayName: input.displayName,
               postalCode: normalizePostalCode(input.postalCode),
               city: input.city,
               region: input.region,
               bio: input.bio,
               needsTags: input.tags ?? []
-            } } }
-          : { resourceProfile: { create: buildResourceProfile(input) } },
-        include: { resourceProfile: true }
+            } }
+          },
+          include: { resourceProfile: true }
+        });
       });
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
@@ -330,6 +344,7 @@ export class AuthService {
 
     this.logger.log(`Envoi email reset vers ${normalizedEmail}...`);
     const result = await this.emailService.send({
+      purpose: "password-reset",
       to: normalizedEmail,
       subject: "Réinitialisation de votre mot de passe",
       html
@@ -353,7 +368,7 @@ export class AuthService {
         frontendUrl
       })
     });
-    if (!result.ok) {
+    if (!result.ok && result.error !== "client_delivery_paused") {
       this.logger.warn(`Envoi email bienvenue allié échoué pour ${params.to}: ${result.error}`);
     }
   }
@@ -366,7 +381,7 @@ export class AuthService {
       subject: "Nouvel allié à approuver sur FAB",
       html: buildTeamNewAllyEmail({ ...params, frontendUrl })
     });
-    if (!result.ok) {
+    if (!result.ok && result.error !== "client_delivery_paused") {
       this.logger.warn(`Envoi notification nouvel allié échoué pour ${to}: ${result.error}`);
     }
   }
@@ -379,7 +394,7 @@ export class AuthService {
       subject: "Nouvelle famille inscrite sur FAB",
       html: buildTeamNewFamilyEmail({ ...params, frontendUrl })
     });
-    if (!result.ok) {
+    if (!result.ok && result.error !== "client_delivery_paused") {
       this.logger.warn(`Envoi notification nouvelle famille échoué pour ${to}: ${result.error}`);
     }
   }
@@ -466,6 +481,7 @@ export class AuthService {
     const frontendUrl = this.configService.get<string>("APP_FRONTEND_URL", "http://localhost:5173");
     const verificationUrl = `${frontendUrl.replace(/\/$/, "")}/verify-email?token=${token}`;
     const result = await this.emailService.send({
+      purpose: "email-verification",
       to: params.email,
       subject: "Confirmez votre adresse de connexion FAB",
       html: buildEmailVerificationEmail({
@@ -496,7 +512,11 @@ export class AuthService {
   }
 
   private async generateAndPersistTokens(user: User, activeRole: Role = user.role): Promise<TokenPair> {
+    const draftOnly = activeRole === Role.RESOURCE && !await this.prisma.resourceProfile.findUnique({
+      where: { userId: user.id }, select: { id: true }
+    });
     const payload = {
+      ...(draftOnly ? { draftOnly: true } : {}),
       sub: user.id,
       role: activeRole,
       status: user.status,

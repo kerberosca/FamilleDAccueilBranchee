@@ -3,9 +3,14 @@
 import { ChangeEvent, useCallback, useEffect, useMemo, useState } from "react";
 import { Alert } from "./ui/alert";
 import { Button } from "./ui/button";
-import { API_BASE, apiDelete, apiGet, apiPostForm } from "../lib/api";
+import { API_BASE, apiDelete, apiGet, apiPost, apiPostForm } from "../lib/api";
 
 type ResourceDocumentType = "BACKGROUND_CHECK" | "RCR_PROOF";
+const DECISIONS = {
+  RECEIVED_OFFLINE: "Reçu hors plateforme",
+  WAIVED: "Dérogation accordée",
+  RECEIVED: "Réception confirmée dans le dossier"
+};
 
 type ResourceDocument = {
   id: string;
@@ -20,6 +25,7 @@ type Requirements = {
   required: ResourceDocumentType[];
   missing: ResourceDocumentType[];
   complete: boolean;
+  decisions?: Partial<Record<ResourceDocumentType, keyof typeof DECISIONS>>;
 };
 
 type DocumentsResponse = {
@@ -107,6 +113,19 @@ export function ResourceDocumentsPanel({ token, resourceId, admin = false, compa
     }
   };
 
+  const setDecision = async (type: ResourceDocumentType, decision: string) => {
+    if (!token || !admin || !resourceId) return;
+    setBusyType(type);
+    setError(null);
+    try {
+      setData(await apiPost<DocumentsResponse>(`${url}/decision`, { token, body: { type, decision } }));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Impossible d’enregistrer cette décision.");
+    } finally {
+      setBusyType(null);
+    }
+  };
+
   const download = async (document: ResourceDocument) => {
     if (!token) return;
     setBusyId(document.id);
@@ -138,6 +157,7 @@ export function ResourceDocumentsPanel({ token, resourceId, admin = false, compa
 
   return (
     <section
+      id={admin ? undefined : "documents"}
       className={
         compact
           ? "space-y-3 rounded-lg border border-slate-700/80 bg-slate-950/30 p-4"
@@ -148,9 +168,11 @@ export function ResourceDocumentsPanel({ token, resourceId, admin = false, compa
         <div>
           <h2 className="text-lg font-semibold text-white">Documents requis</h2>
           <p className="text-sm text-slate-400">
-            {data?.requirements.complete
-              ? "Votre dossier de documents est complet."
-              : "Ajoutez les documents requis pour compléter la validation."}
+            {admin
+              ? "Ces décisions concernent les rappels uniquement. Elles ne modifient pas la publication du profil."
+              : data?.requirements.complete
+                ? "Aucune pièce supplémentaire à fournir actuellement."
+                : "Ajoutez les documents requis pour compléter la validation."}
           </p>
         </div>
         <span
@@ -158,7 +180,7 @@ export function ResourceDocumentsPanel({ token, resourceId, admin = false, compa
             data?.requirements.complete ? "bg-emerald-900/60 text-emerald-200" : "bg-amber-900/60 text-amber-100"
           }`}
         >
-          {data?.requirements.complete ? "Complet" : "Incomplet"}
+          {data?.requirements.complete ? "Aucune pièce à fournir" : "Pièces à fournir"}
         </span>
       </div>
 
@@ -170,6 +192,7 @@ export function ResourceDocumentsPanel({ token, resourceId, admin = false, compa
           const document = documentsByType.get(type);
           const isRequired = required.has(type);
           const isMissing = missing.has(type);
+          const decision = data?.requirements.decisions?.[type];
           return (
             <div key={type} className="rounded-lg border border-slate-700/80 bg-slate-950/40 p-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -177,7 +200,8 @@ export function ResourceDocumentsPanel({ token, resourceId, admin = false, compa
                   <p className="font-medium text-white">
                     {label} {isRequired ? <span className="text-amber-200">*</span> : <span className="text-slate-500">(optionnel)</span>}
                   </p>
-                  <p className="text-xs text-slate-500">{document ? `${document.originalName} - ${formatBytes(document.sizeBytes)}` : hint}</p>
+                  <p className="text-xs text-slate-400">{document ? `${document.originalName} - ${formatBytes(document.sizeBytes)}` : !decision ? hint : null}</p>
+                  {decision ? <p className="text-xs text-emerald-300">{DECISIONS[decision]}</p> : null}
                   {isMissing ? <p className="text-xs text-amber-200">Document manquant.</p> : null}
                 </div>
                 <div className="flex flex-wrap gap-2">
@@ -186,7 +210,20 @@ export function ResourceDocumentsPanel({ token, resourceId, admin = false, compa
                       Télécharger
                     </Button>
                   ) : null}
-                  {!admin ? (
+                  {admin && data && (isRequired || decision) && (!document || decision) && decision !== "RECEIVED" ? (
+                    <select
+                      aria-label={`Rappels pour la pièce ${label}`}
+                      className="max-w-full rounded-md border border-slate-600 bg-slate-900 p-2 text-sm text-white"
+                      disabled={busyType !== null || loading}
+                      value={decision ?? "PENDING"}
+                      onChange={(event) => void setDecision(type, event.target.value)}
+                    >
+                      <option value="PENDING">Sans exception</option>
+                      <option value="RECEIVED_OFFLINE" disabled={!isRequired}>Reçu hors plateforme</option>
+                      <option value="WAIVED" disabled={!isRequired}>Dérogation accordée</option>
+                    </select>
+                  ) : null}
+                  {!admin && (!decision || document) ? (
                     <label className="cursor-pointer rounded-md bg-slate-700 px-4 py-2 text-sm font-medium text-slate-100 hover:bg-slate-600">
                       {document ? "Remplacer" : "Ajouter"}
                       <input

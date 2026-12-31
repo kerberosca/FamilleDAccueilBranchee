@@ -29,7 +29,7 @@ type TrainingAdminItem = {
   certificateAvailable: boolean;
   nextReminder?: string | null;
   attempts: { id: string; type: string; attemptNumber: number; scorePercent: number; passed: boolean; submittedAt: string }[];
-  emailLogs: { type: string; status: string; scheduledFor: string; sentAt?: string | null; retryCount: number; lastError?: string | null }[];
+  emailLogs: { type: string; status: string; simulated?: boolean; scheduledFor: string; sentAt?: string | null; retryCount: number; lastError?: string | null }[];
 };
 type TrainingAdminResponse = {
   total: number;
@@ -41,6 +41,7 @@ type TrainingAdminResponse = {
     enabled: boolean;
     status: "ACTIVE" | "PAUSED" | "SCHEDULED" | "MISCONFIGURED";
     startAt?: string | null;
+    remindersEnabled?: boolean;
     individuallyEnabled: number;
     individuallyLocked: number;
   };
@@ -62,9 +63,9 @@ const ATTEMPT_LABELS: Record<string, string> = {
 };
 const EMAIL_LABELS: Record<string, string> = {
   ASSIGNMENT: "Invitation J0",
-  DAY_3: "Rappel J3",
-  DAY_7: "Rappel J7",
-  DAY_14: "Rappel J14",
+  DAY_3: "Premier rappel",
+  DAY_7: "Deuxième rappel",
+  DAY_14: "Troisième rappel",
   SUCCESS: "Confirmation de réussite",
   ATTENTION: "Avis à l'équipe"
 };
@@ -132,7 +133,7 @@ export function TrainingAdminPanel() {
   const changeEmailAutomation = async (item: TrainingAdminItem, enable: boolean) => {
     if (!accessToken) return;
     const confirmation = enable
-      ? `Activer les courriels automatiques de formation?\n\nAllié : ${item.displayName}\nAdresse de connexion : ${item.email}\n\nLa séquence J0, J3, J7 et J14 démarrera uniquement pour cet allié.`
+      ? `Activer les courriels automatiques de formation?\n\nAllié : ${item.displayName}\nAdresse de connexion : ${item.email}\n\nSeuls les courriels encore en attente seront planifiés pour cet allié selon les délais de la section Communications.`
       : `Mettre les courriels de formation en pause?\n\nAllié : ${item.displayName}\nAdresse de connexion : ${item.email}\n\nLes courriels en attente seront conservés.`;
     if (!window.confirm(confirmation)) return;
     setBusyId(item.id);
@@ -185,6 +186,7 @@ export function TrainingAdminPanel() {
       {data ? (
         <Alert tone={data.emailAutomation.status === "MISCONFIGURED" ? "error" : "info"}>
           Relances par courriel : {emailAutomationLabel(data.emailAutomation)} · {data.emailAutomation.individuallyEnabled} parcours activé(s), {data.emailAutomation.individuallyLocked} verrouillé(s).
+          {data.emailAutomation.remindersEnabled === false ? " Les trois rappels de progression sont en pause dans Communications." : null}
         </Alert>
       ) : null}
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
@@ -213,7 +215,7 @@ export function TrainingAdminPanel() {
           <article key={item.id} className="rounded-2xl border border-[#4a4269] bg-[#100c29]/65 p-4">
             <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_180px_250px] xl:items-center">
               <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2"><h3 className="font-semibold text-white">{item.displayName}</h3>{item.isInternalTest ? <span className="rounded-full bg-violet-500/20 px-2 py-1 text-xs text-violet-200">Test interne</span> : null}{item.overdue ? <span className="rounded-full bg-amber-500/15 px-2 py-1 text-xs text-amber-200">J14 dépassé</span> : null}</div>
+                <div className="flex flex-wrap items-center gap-2"><h3 className="font-semibold text-white">{item.displayName}</h3>{item.isInternalTest ? <span className="rounded-full bg-violet-500/20 px-2 py-1 text-xs text-violet-200">Test interne</span> : null}{item.overdue ? <span className="rounded-full bg-amber-500/15 px-2 py-1 text-xs text-amber-200">Dernière échéance dépassée</span> : null}</div>
                 <p className="break-all text-sm text-slate-400">{item.email}</p>
                 <p className="mt-2 text-xs text-slate-500">Dernière activité : {formatDate(item.lastActivityAt)} · Publication : {PUBLISH_STATUS_LABELS[item.publishStatus] ?? item.publishStatus}</p>
                 <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
@@ -234,7 +236,7 @@ export function TrainingAdminPanel() {
                 {item.emailAutomationEnabledAt ? (
                   <Button variant="secondary" onClick={() => void changeEmailAutomation(item, false)} disabled={busyId === item.id}>Mettre en pause</Button>
                 ) : item.status !== "PASSED" && item.status !== "ATTENTION_REQUIRED" ? (
-                  <Button onClick={() => void changeEmailAutomation(item, true)} disabled={busyId === item.id || !item.emailVerified}>Activer les courriels</Button>
+                  <Button onClick={() => void changeEmailAutomation(item, true)} disabled={busyId === item.id || !item.emailVerified || item.isInternalTest}>Activer les courriels</Button>
                 ) : null}
                 {item.status === "ATTENTION_REQUIRED" ? <Button onClick={() => void resetAttempts(item)} disabled={busyId === item.id}>Réinitialiser</Button> : null}
                 {item.certificateAvailable ? <Button variant="secondary" onClick={() => void downloadCertificate(item)} disabled={busyId === item.id}>Certificat</Button> : null}
@@ -244,7 +246,7 @@ export function TrainingAdminPanel() {
               <summary className="cursor-pointer text-sm font-medium text-[#a8c3ff]">Voir les tentatives et les relances</summary>
               <div className="mt-3 grid gap-4 lg:grid-cols-2">
                 <div><h4 className="text-xs font-bold uppercase tracking-wide text-slate-400">Tentatives</h4>{item.attempts.length ? <ul className="mt-2 space-y-1 text-sm">{item.attempts.map((attempt) => <li key={attempt.id}>{ATTEMPT_LABELS[attempt.type] ?? attempt.type} #{attempt.attemptNumber} · {attempt.scorePercent} % · {attempt.passed ? "réussi" : "échoué"}</li>)}</ul> : <p className="mt-2 text-sm text-slate-500">Aucune tentative.</p>}</div>
-                <div><h4 className="text-xs font-bold uppercase tracking-wide text-slate-400">Courriels</h4><ul className="mt-2 space-y-1 text-sm">{item.emailLogs.map((log) => <li key={log.type}>{EMAIL_LABELS[log.type] ?? log.type} · {EMAIL_STATUS_LABELS[log.status] ?? log.status} · {log.status === "PENDING" && !item.emailAutomationEnabledAt ? "sera planifié à l'activation" : formatDate(log.sentAt ?? log.scheduledFor)}</li>)}</ul></div>
+                <div><h4 className="text-xs font-bold uppercase tracking-wide text-slate-400">Courriels</h4><ul className="mt-2 space-y-1 text-sm">{item.emailLogs.map((log) => <li key={log.type}>{EMAIL_LABELS[log.type] ?? log.type} · {log.simulated ? "Simulé" : EMAIL_STATUS_LABELS[log.status] ?? log.status} · {log.status === "PENDING" && !item.emailAutomationEnabledAt ? "sera planifié à l'activation" : formatDate(log.sentAt ?? log.scheduledFor)}</li>)}</ul></div>
               </div>
             </details>
           </article>

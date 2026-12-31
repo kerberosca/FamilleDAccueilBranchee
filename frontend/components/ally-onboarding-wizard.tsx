@@ -7,6 +7,7 @@ import { Button } from "./ui/button";
 import { Card } from "./ui/card";
 import { Input } from "./ui/input";
 import { PasswordStrength } from "./ui/password-strength";
+import { apiPost } from "../lib/api";
 import {
   ALLY_REGISTRATION_VERSION,
   AllyRegistrationPayload,
@@ -29,11 +30,19 @@ export type AllyRegisterSubmitPayload = {
   allyRegistration: AllyRegistrationPayload;
 };
 
+type DraftAnswers = Omit<AllyRegisterSubmitPayload, "email" | "password" | "allyType"> & { allyType: AllyType | null };
+
+export type AllyDraft = { step: number; payload: DraftAnswers; remindersAllowed: boolean; updatedAt: string };
+
 type Props = {
   mode: "register" | "add" | "update";
   /** Inscription : appelé à la dernière étape. */
   onRegister?: (payload: AllyRegisterSubmitPayload) => Promise<void>;
-  onAdd?: (payload: Omit<AllyRegisterSubmitPayload, "email" | "password">) => Promise<void>;
+  onAdd?: (payload: Omit<AllyRegisterSubmitPayload, "email" | "password">, draftUpdatedAt?: string) => Promise<void>;
+  accountEmail?: string;
+  draft?: AllyDraft | null;
+  onSaveDraft?: (data: Omit<AllyDraft, "updatedAt"> & { expectedUpdatedAt?: string }) => Promise<{ updatedAt: string }>;
+  onDiscardDraft?: () => Promise<void>;
   /** Mise à jour profil existant */
   onUpdate?: (payload: {
     allyRegistration: AllyRegistrationPayload;
@@ -127,24 +136,31 @@ export function AllyOnboardingWizard({
   mode,
   onRegister,
   onAdd,
+  accountEmail,
+  draft,
+  onSaveDraft,
+  onDiscardDraft,
   onUpdate,
-  initialRegistration,
-  initialDisplayName = "",
-  initialPostalCode = "",
-  initialCity = "",
-  initialRegion = "QC",
-  initialContactPhone = "",
-  initialAllyType = null
+  initialRegistration = draft?.payload.allyRegistration,
+  initialDisplayName = draft?.payload.displayName ?? "",
+  initialPostalCode = draft?.payload.postalCode ?? "",
+  initialCity = draft?.payload.city ?? "",
+  initialRegion = draft?.payload.region ?? "QC",
+  initialContactPhone = draft?.payload.contactPhone ?? "",
+  initialAllyType = draft?.payload.allyType ?? null
 }: Props) {
   const isRegister = mode !== "update";
   const isAdd = mode === "add";
-  const [step, setStep] = useState(0);
+  const [step, setStep] = useState(draft?.step ?? (isAdd ? 1 : 0));
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [sentTo, setSentTo] = useState("");
+  const [remindersAllowed, setRemindersAllowed] = useState(draft?.remindersAllowed ?? false);
+  const [lastSave, setLastSave] = useState(draft ? { step: draft.step, updatedAt: draft.updatedAt } : null);
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [acceptPolicy, setAcceptPolicy] = useState(false);
+  const [acceptPolicy, setAcceptPolicy] = useState(draft?.payload.acceptPolicy ?? false);
   const [allyType, setAllyType] = useState<AllyType | null>(initialAllyType);
   const [displayName, setDisplayName] = useState(initialDisplayName);
   const [postalCode, setPostalCode] = useState(initialPostalCode);
@@ -168,14 +184,57 @@ export function AllyOnboardingWizard({
     }
   }, [isRegister, step, city, reg.section1.sectorServiced]);
 
-  const goNext = () => {
+  async function requestConfirmation() {
+    setLoading(true);
     setError(null);
-    setStep((s) => Math.min(maxStep, s + 1));
-  };
-  const goBack = () => {
+    try {
+      await apiPost("/auth/ally-draft/invite", { body: { email: email.trim() } });
+      setSentTo(email.trim());
+      setPassword("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Envoi impossible. Réessayez.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function moveTo(nextStep: number, optIn = remindersAllowed) {
     setError(null);
-    setStep((s) => Math.max(0, s - 1));
-  };
+    if (onSaveDraft && nextStep >= 1 && acceptPolicy) {
+      setRemindersAllowed(optIn);
+      setLoading(true);
+      try {
+        const { updatedAt } = await onSaveDraft({
+          step: nextStep, remindersAllowed: optIn, expectedUpdatedAt: lastSave?.updatedAt,
+          payload: { allyType, displayName, postalCode, city, region, contactPhone, acceptPolicy, allyRegistration: reg }
+        });
+        setLastSave({ step: nextStep, updatedAt });
+      } catch (err) {
+        setRemindersAllowed(remindersAllowed);
+        setError(`Sauvegarde impossible. Vos réponses restent dans ce formulaire. ${err instanceof Error ? err.message : "Réessayez."}`);
+        return;
+      } finally {
+        setLoading(false);
+      }
+    }
+    setRemindersAllowed(optIn);
+    setStep(nextStep);
+  }
+
+  async function discardDraft() {
+    if (!onDiscardDraft || !window.confirm("Supprimer votre brouillon et arrêter ses rappels ? Votre compte sera conservé.")) return;
+    setLoading(true);
+    try {
+      await onDiscardDraft();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Impossible de supprimer le brouillon. Réessayez.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  const goNext = () => void moveTo(Math.min(maxStep, step + 1));
+  const goBack = () => void moveTo(Math.max(0, step - 1));
 
   const validateStep = (): string | null => {
     if (!isRegister) {
@@ -214,10 +273,6 @@ export function AllyOnboardingWizard({
         if (!reg.section1.age18Confirmed) return "Confirmez avoir 18 ans ou plus.";
       }
     }
-
-    const s2Index = isRegister ? 4 : 2;
-    const s3Index = isRegister ? 5 : 3;
-    const s4Index = isRegister ? 6 : 4;
 
     const sec2Step = isRegister ? 4 : 2;
     const sec3Step = isRegister ? 5 : 3;
@@ -308,7 +363,7 @@ export function AllyOnboardingWizard({
         await onAdd({
           displayName: displayName.trim(), postalCode: postalCode.trim(), city: city.trim(), region: region.trim(),
           allyType: allyType!, contactPhone: contactPhone.trim(), acceptPolicy, allyRegistration: payloadReg
-        });
+        }, lastSave?.updatedAt);
       } else if (isRegister && onRegister) {
         await onRegister({
           email: email.trim(),
@@ -393,7 +448,7 @@ export function AllyOnboardingWizard({
   );
 
   return (
-    <div className="space-y-4">
+    <fieldset className="min-w-0 space-y-4" disabled={loading} aria-busy={loading}>
       <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-slate-400">
         <span>
           Étape {step + 1} / {maxStep + 1} - {progressLabel}
@@ -407,6 +462,22 @@ export function AllyOnboardingWizard({
       </div>
 
       {error ? <Alert tone="error">{error}</Alert> : null}
+
+      {onSaveDraft && (
+        <section className="space-y-2 rounded-xl border border-cyan-400/25 bg-cyan-400/5 px-4 py-3 text-sm text-slate-200">
+          <p className="font-medium text-cyan-200" role="status">
+            {loading ? "Enregistrement…" : lastSave
+              ? `Étape ${lastSave.step + 1} enregistrée le ${new Date(lastSave.updatedAt).toLocaleString("fr-CA")}`
+              : "Sauvegarde automatique à chaque changement d’étape"}
+          </p>
+          <p>Reconnectez-vous pour reprendre votre candidature sur un autre appareil. Le brouillon est supprimé après 30 jours sans modification.</p>
+          <label className="flex items-start gap-2">
+            {chk(remindersAllowed, (checked) => lastSave ? void moveTo(step, checked) : setRemindersAllowed(checked))}
+            <span>J’accepte de recevoir des rappels par courriel pour terminer cette candidature. Ce choix est facultatif et indépendant de l’infolettre.</span>
+          </label>
+          {lastSave && <button type="button" className="text-xs text-slate-300 underline" onClick={discardDraft}>Supprimer mon brouillon</button>}
+        </section>
+      )}
 
       {/* Step 0 register only: intro */}
       {isRegister && step === 0 ? (
@@ -438,6 +509,7 @@ export function AllyOnboardingWizard({
           <Button type="button" onClick={goNext}>
             Commencer
           </Button>
+          {!isAdd && <Link className="ml-3 inline-block text-sm text-[#b9ccff] underline" href="/login?next=%2Fonboarding%2Fresource">Reprendre ma candidature</Link>}
         </Card>
       ) : null}
 
@@ -446,22 +518,33 @@ export function AllyOnboardingWizard({
         <Card className="space-y-3 p-4">
           <h2 className="text-lg font-semibold text-white">Votre compte</h2>
           <label className="flex cursor-pointer items-start gap-2 text-sm text-slate-300">
-            {chk(acceptPolicy, setAcceptPolicy)}
+            {chk(acceptPolicy, setAcceptPolicy, Boolean(lastSave))}
             <span>
               J&apos;ai lu la{" "}
-              <Link href="/confidentialite" className="text-[#b9ccff] underline">
+              <Link href="/confidentialite" target="_blank" rel="noreferrer" className="text-[#b9ccff] underline">
                 Politique de confidentialité
               </Link>{" "}
               et j&apos;accepte le traitement de mes données.
             </span>
           </label>
-          {isAdd ? <p className="text-sm text-slate-300">Votre candidature sera ajoutée à votre compte FAB connecté.</p> : <><label htmlFor="login-email" className="space-y-1 text-sm text-slate-300">
+          {isAdd ? <p className="break-words text-sm text-slate-300">Adresse de connexion de votre compte FAB — {accountEmail}</p> : <><label htmlFor="login-email" className="space-y-1 text-sm text-slate-300">
             <span className="font-medium">Adresse de connexion</span>
-            <Input id="login-email" type="email" placeholder="nom@exemple.com" value={email} onChange={(e) => setEmail(e.target.value)} required />
+            <Input id="login-email" type="email" placeholder="nom@exemple.com" value={email} onChange={(e) => { setEmail(e.target.value); setSentTo(""); }} required />
             <span className="block text-xs text-slate-500">
               Un lien de vérification sera envoyé à cette adresse. Elle servira à vous connecter et à recevoir les communications liées à votre compte et à votre formation.
             </span>
           </label>
+          <div className="space-y-2 rounded-xl border border-[#4e4771] bg-[#100c29]/70 p-3 text-sm text-slate-200">
+            <h3 className="font-semibold text-white">Sauvegarder ma candidature à chaque étape</h3>
+            <p>Confirmez votre adresse maintenant. Le lien vous permettra de choisir votre mot de passe et de retrouver votre brouillon pendant 30 jours après la dernière modification.</p>
+            <Button type="button" disabled={!email.trim() || !acceptPolicy} onClick={requestConfirmation}>
+              {sentTo ? "Renvoyer le lien" : "Recevoir le lien de confirmation"}
+            </Button>
+            {sentTo && <p role="status" className="break-words text-cyan-200">Consultez {sentTo} pour poursuivre. Le dernier lien reste valide 24 heures.</p>}
+            <Link href="/login?next=%2Fonboarding%2Fresource" className="block text-[#b9ccff] underline">J’ai déjà un compte FAB</Link>
+          </div>
+          <h3 className="pt-2 text-sm font-medium text-slate-200">Ou continuer sans sauvegarde</h3>
+          <p className="text-xs text-slate-300">Choisissez votre mot de passe ci-dessous pour remplir la candidature en une seule fois.</p>
           <Input
             type="password"
             placeholder="Mot de passe (8 car., majuscule, chiffre, spécial)"
@@ -1015,20 +1098,20 @@ export function AllyOnboardingWizard({
           <p className="text-sm text-slate-400">
             Vérifiez l&apos;ensemble de votre candidature avant de l&apos;envoyer. Utilisez « Modifier » pour retourner directement à une section.
           </p>
-          {isRegister && !isAdd ? (
-            <RecapSection title="Compte FAB" onEdit={() => setStep(editSteps.account)}>
-              <p><strong>Adresse de connexion :</strong> {email}</p>
+          {isRegister ? (
+            <RecapSection title="Compte FAB" onEdit={() => void moveTo(editSteps.account)}>
+              <p><strong>Adresse de connexion :</strong> {accountEmail ?? email}</p>
               <p className="text-xs text-slate-400">Cette adresse sert à vous connecter et à recevoir les communications liées à votre compte et à votre formation.</p>
             </RecapSection>
           ) : null}
 
-          <RecapSection title="Identité et localisation" onEdit={() => setStep(editSteps.identity)}>
+          <RecapSection title="Identité et localisation" onEdit={() => void moveTo(editSteps.identity)}>
             <p><strong>Nom :</strong> {displayName}</p>
             <p><strong>Type d&apos;allié :</strong> {allyType ? ALLY_TYPE_LABELS[allyType] : "Non précisé"}</p>
             <p><strong>Localité :</strong> {city}, {region} — {postalCode}</p>
           </RecapSection>
 
-          <RecapSection title="Coordonnées et secteur" onEdit={() => setStep(editSteps.contact)}>
+          <RecapSection title="Coordonnées et secteur" onEdit={() => void moveTo(editSteps.contact)}>
             <p><strong>Adresse postale :</strong> {reg.section1.streetAddress}</p>
             <p><strong>Secteur desservi :</strong> {reg.section1.sectorServiced}</p>
             <p><strong>Téléphone de contact :</strong> {contactPhone}</p>
@@ -1036,7 +1119,7 @@ export function AllyOnboardingWizard({
             <p className="text-xs text-slate-400">Le téléphone et le courriel de contact sont visibles seulement aux familles abonnées après la publication. L&apos;adresse postale complète demeure privée.</p>
           </RecapSection>
 
-          <RecapSection title="Compétences" onEdit={() => setStep(editSteps.skills)}>
+          <RecapSection title="Compétences" onEdit={() => void moveTo(editSteps.skills)}>
             <p>
               <strong>Certification RCR / premiers secours :</strong> {rcrLabels[reg.section2.rcrValid]}
               {reg.section2.rcrExpiry ? ` — expiration ${reg.section2.rcrExpiry}` : ""}
@@ -1046,7 +1129,7 @@ export function AllyOnboardingWizard({
             <p><strong>Approche :</strong> {reg.section2.approachChildren}</p>
           </RecapSection>
 
-          <RecapSection title="Services, disponibilité et tarifs" onEdit={() => setStep(editSteps.offer)}>
+          <RecapSection title="Services, disponibilité et tarifs" onEdit={() => void moveTo(editSteps.offer)}>
             <p><strong>Services :</strong> {serviceLabels.join(", ") || "Aucun"}</p>
             {isTutoringOffer ? (
               <p>
@@ -1072,7 +1155,7 @@ export function AllyOnboardingWizard({
             {isChildCareOffer && reg.section3.dailyRateSuggested ? <p><strong>Tarif par jour :</strong> {reg.section3.dailyRateSuggested} $</p> : null}
           </RecapSection>
 
-          <RecapSection title="Documents et engagements" onEdit={() => setStep(editSteps.engagement)}>
+          <RecapSection title="Documents et engagements" onEdit={() => void moveTo(editSteps.engagement)}>
             <p>Engagement à fournir l&apos;attestation : accepté</p>
             <p>Deux références professionnelles : confirmées</p>
             <p>Déclarations obligatoires : acceptées</p>
@@ -1089,7 +1172,7 @@ export function AllyOnboardingWizard({
         </Card>
       ) : null}
 
-    </div>
+    </fieldset>
   );
 }
 

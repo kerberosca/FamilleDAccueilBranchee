@@ -129,9 +129,9 @@ export function FamilyBillingCard({ compact = false }: { compact?: boolean }) {
           <p>
             <strong className="text-white">État :</strong> {STATUS_LABELS[subscription.status] ?? subscription.status}
           </p>
-          {subscription.currentPeriodEnd ? (
+          {hasCurrentSubscription && subscription.currentPeriodEnd ? (
             <p>
-              {subscription.cancelAtPeriodEnd ? "Accès conservé jusqu'au" : "Période actuelle jusqu'au"} {" "}
+              {subscription.cancelAtPeriodEnd && subscription.hasPremiumAccess ? "Accès conservé jusqu'au" : "Période actuelle jusqu'au"} {" "}
               <strong className="text-white">{formatDate(subscription.currentPeriodEnd)}</strong>
             </p>
           ) : null}

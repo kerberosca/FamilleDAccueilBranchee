@@ -1,22 +1,17 @@
 import { expect, test } from "@playwright/test";
 
-const API_ROOT = "http://127.0.0.1:3000/api/v1";
+const API_ROOT = "**/api/v1";
 const ADMIN_TOKEN = "header.eyJyb2xlIjoiQURNSU4ifQ.signature";
 
 test("un administrateur peut identifier un profil test qui devient non publiable", async ({ page }) => {
   let isInternalTest = false;
   const statusRequests: boolean[] = [];
 
-  await page.addInitScript(
-    ({ token }) => {
-      window.localStorage.setItem("fab.dev.access_token", token);
-      window.localStorage.setItem("fab-cookie-notice-seen", "1");
-    },
-    { token: ADMIN_TOKEN }
-  );
+  await page.addInitScript(() => window.localStorage.setItem("fab-cookie-notice-seen", "1"));
   await page.route(`${API_ROOT}/**`, async (route) => {
     const url = new URL(route.request().url());
     const path = url.pathname;
+    if (path.endsWith("/auth/refresh")) return route.fulfill({ json: { accessToken: ADMIN_TOKEN } });
     if (path.endsWith("/users/me")) {
       await route.fulfill({ json: { id: "admin-ui", email: "admin@local.test", role: "ADMIN", status: "ACTIVE" } });
       return;

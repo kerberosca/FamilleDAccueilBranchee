@@ -20,9 +20,13 @@ import { randomBytes } from "crypto";
 import { PrismaService } from "../../prisma/prisma.service";
 import {
   buildAllyTrainingEmail,
+  buildFabEmail,
   buildTeamTrainingAttentionEmail
 } from "../email/fab-email.templates";
+import { defaultRules } from "../communications/rules";
+import { DAY_MS, eligibleUser, SIMULATED_EMAIL } from "../reminders/reminder-policy";
 import { EmailService } from "../email/email.service";
+import { clientDeliveryPaused, clientDeliveryStart } from "../email/client-delivery";
 import { UsersService } from "../users/users.service";
 import { buildCertificatePdf } from "./certificate-pdf";
 import {
@@ -36,14 +40,13 @@ import {
 
 const MAX_QUIZ_ATTEMPTS = 3;
 const QUIZ_PASS_PERCENT = 60;
-const REMINDER_DELAYS = [
-  [TrainingReminderType.ASSIGNMENT, 0],
-  [TrainingReminderType.DAY_3, 3],
-  [TrainingReminderType.DAY_7, 7],
-  [TrainingReminderType.DAY_14, 14]
-] as const;
-
-const INITIAL_REMINDER_TYPES = REMINDER_DELAYS.map(([type]) => type);
+// Les noms historiques identifient les trois étapes, même si les jours changent.
+const FOLLOW_UPS: TrainingReminderType[] = ["DAY_3", "DAY_7", "DAY_14"];
+const INITIAL_REMINDER_TYPES = [TrainingReminderType.ASSIGNMENT, ...FOLLOW_UPS];
+function reminderSchedule(delays: number[]) {
+  const days = [0, ...delays];
+  return INITIAL_REMINDER_TYPES.map((type, index) => ({ type, days: days[index] }));
+}
 const EMAIL_ELIGIBLE_STATUSES = [
   TrainingStatus.NOT_STARTED,
   TrainingStatus.IN_PROGRESS
@@ -75,7 +78,7 @@ export class TrainingService implements OnModuleInit, OnModuleDestroy {
 
     const emailAutomation = this.getEmailAutomationState();
     if (emailAutomation.status === "PAUSED") {
-      this.logger.warn("Relances de formation en pause (ALLY_TRAINING_EMAILS_ENABLED n'est pas true).");
+      this.logger.warn("Courriels de formation en pause.");
     } else if (emailAutomation.status === "MISCONFIGURED") {
       this.logger.error("Relances de formation bloquées: ALLY_TRAINING_EMAILS_START_AT doit être une date ISO valide.");
     } else if (emailAutomation.status === "SCHEDULED") {
@@ -84,6 +87,7 @@ export class TrainingService implements OnModuleInit, OnModuleDestroy {
 
     if (
       this.configService.get<string>("NODE_ENV") !== "test" &&
+      !clientDeliveryPaused(this.configService) &&
       emailAutomation.requested &&
       emailAutomation.startAt
     ) {
@@ -114,7 +118,8 @@ export class TrainingService implements OnModuleInit, OnModuleDestroy {
     const migratedAssessments = await this.normalizeLegacyAssessmentStates();
     const backfill = await this.backfillExistingAllies();
     const startAt = this.getConfiguredEmailStartAt();
-    const rescheduled = startAt ? await this.rebasePendingInitialReminders(startAt) : 0;
+    const rescheduled = startAt && !clientDeliveryPaused(this.configService)
+      ? await this.rebasePendingInitialReminders(startAt) : 0;
     return { ...backfill, migratedAssessments, rescheduled, emailAutomation: this.publicEmailAutomationState() };
   }
 
@@ -162,7 +167,11 @@ export class TrainingService implements OnModuleInit, OnModuleDestroy {
       (await this.prisma.trainingEnrollment.create({
         data: { resourceProfileId, courseVersion: ALLY_COURSE_VERSION }
       }));
-    await this.scheduleInitialReminders(enrollment.id, enrollment.assignedAt);
+    await this.scheduleInitialReminders(
+      enrollment.id,
+      enrollment.emailAutomationEnabledAt ?? enrollment.assignedAt,
+      enrollment.reminderDelays
+    );
     return { enrollment, created: !existing };
   }
 
@@ -286,7 +295,7 @@ export class TrainingService implements OnModuleInit, OnModuleDestroy {
         });
         return createdCertificate;
       });
-      setTimeout(() => void this.processDueEmails(), 0).unref();
+      if (this.configService.get("NODE_ENV") !== "test") setTimeout(() => void this.processDueEmails(), 0).unref();
       return {
         passed: true,
         scorePercent: graded.scorePercent,
@@ -330,7 +339,7 @@ export class TrainingService implements OnModuleInit, OnModuleDestroy {
         });
       }
     });
-    if (attentionRequired) {
+    if (attentionRequired && this.configService.get("NODE_ENV") !== "test") {
       setTimeout(() => void this.processDueEmails(), 0).unref();
     }
     return {
@@ -401,7 +410,7 @@ export class TrainingService implements OnModuleInit, OnModuleDestroy {
           }
         : {})
     };
-    const [total, enrollments, grouped, allEnrollments, individuallyEnabled] = await this.prisma.$transaction([
+    const [total, enrollments, grouped, allEnrollments, individuallyEnabled, rule] = await this.prisma.$transaction([
       this.prisma.trainingEnrollment.count({ where }),
       this.prisma.trainingEnrollment.findMany({
         where,
@@ -425,7 +434,8 @@ export class TrainingService implements OnModuleInit, OnModuleDestroy {
       this.prisma.trainingEnrollment.count({ where: scopeWhere }),
       this.prisma.trainingEnrollment.count({
         where: { ...scopeWhere, emailAutomationEnabledAt: { not: null } }
-      })
+      }),
+      this.prisma.communicationRule.findUnique({ where: { key: "TRAINING" } })
     ]);
     const stats: Record<string, number> = Object.fromEntries(Object.values(TrainingStatus).map((value) => [value, 0]));
     grouped.forEach((item) => (stats[item.status] = (item._count as { status: number }).status));
@@ -439,6 +449,7 @@ export class TrainingService implements OnModuleInit, OnModuleDestroy {
       stats,
       emailAutomation: {
         ...this.publicEmailAutomationState(),
+        remindersEnabled: (rule ?? defaultRules.TRAINING).enabled,
         individuallyEnabled,
         individuallyLocked: Math.max(0, allEnrollments - individuallyEnabled)
       },
@@ -486,6 +497,9 @@ export class TrainingService implements OnModuleInit, OnModuleDestroy {
     if (!enrollment.resourceProfile.user.emailVerifiedAt) {
       throw new BadRequestException("L'adresse de connexion doit être vérifiée avant d'activer les courriels.");
     }
+    if (!await this.prisma.user.count({ where: { ...eligibleUser, id: enrollment.resourceProfile.userId } })) {
+      throw new BadRequestException("Ce compte n’est pas admissible aux courriels de formation.");
+    }
     if (
       enrollment.status === TrainingStatus.PASSED ||
       enrollment.status === TrainingStatus.ATTENTION_REQUIRED
@@ -497,15 +511,21 @@ export class TrainingService implements OnModuleInit, OnModuleDestroy {
     const configuredStartAt = this.getConfiguredEmailStartAt();
     const baseline = configuredStartAt && configuredStartAt > now ? configuredStartAt : now;
     const changed = await this.prisma.$transaction(async (tx) => {
+      const rule = await tx.communicationRule.findUnique({ where: { key: "TRAINING" } });
+      const reminderDelays = (rule ?? defaultRules.TRAINING).delays;
       const updated = await tx.trainingEnrollment.updateMany({
-        where: { id: enrollmentId, emailAutomationEnabledAt: null },
-        data: { emailAutomationEnabledAt: now }
+        where: {
+          id: enrollmentId, emailAutomationEnabledAt: null,
+          status: { notIn: [TrainingStatus.PASSED, TrainingStatus.ATTENTION_REQUIRED] },
+          resourceProfile: { user: eligibleUser }
+        },
+        data: { emailAutomationEnabledAt: now, reminderDelays }
       });
       if (!updated.count) return false;
-      for (const [type, days] of REMINDER_DELAYS) {
+      for (const { type, days } of reminderSchedule(reminderDelays)) {
         await tx.trainingEmailLog.updateMany({
           where: { enrollmentId, type, status: TrainingEmailStatus.PENDING },
-          data: { scheduledFor: new Date(baseline.getTime() + days * 24 * 60 * 60_000) }
+          data: { scheduledFor: new Date(baseline.getTime() + days * DAY_MS) }
         });
       }
       return true;
@@ -524,7 +544,9 @@ export class TrainingService implements OnModuleInit, OnModuleDestroy {
           enabledAt: now.toISOString()
         }
       );
-      setTimeout(() => void this.processDueEmails(), 0).unref();
+      if (!clientDeliveryPaused(this.configService) && this.configService.get<string>("NODE_ENV") !== "test") {
+        setTimeout(() => void this.processDueEmails(), 0).unref();
+      }
     }
 
     const current = changed
@@ -577,29 +599,34 @@ export class TrainingService implements OnModuleInit, OnModuleDestroy {
   }
 
   async processDueEmails() {
-    if (this.processingEmails || !this.isEnabled() || !this.getEmailAutomationState().enabled) return;
+    if (this.processingEmails || !this.isEnabled() || !this.getEmailAutomationState().enabled ||
+      this.configService.get<string>("DEMO_MODE") === "true") return;
     this.processingEmails = true;
     try {
+      const rule = await this.trainingRule();
+      const start = clientDeliveryStart(this.configService);
       const stale = new Date(Date.now() - 10 * 60_000);
       await this.prisma.trainingEmailLog.updateMany({
         where: { status: TrainingEmailStatus.PROCESSING, processingAt: { lt: stale } },
         data: { status: TrainingEmailStatus.PENDING, processingAt: null }
       });
+      // Les parcours verrouillés ne prennent date qu’à leur activation individuelle.
+      if (start) await this.prisma.trainingEmailLog.updateMany({
+        where: {
+          status: TrainingEmailStatus.PENDING, scheduledFor: { lt: start },
+          enrollment: { emailAutomationEnabledAt: { not: null } }
+        },
+        data: { status: TrainingEmailStatus.SKIPPED, lastError: "Échéance antérieure à l’autorisation d’envoi" }
+      });
       const due = await this.prisma.trainingEmailLog.findMany({
         where: {
           status: TrainingEmailStatus.PENDING,
-          scheduledFor: { lte: new Date() },
+          scheduledFor: { gte: start, lte: new Date() },
+          ...(!rule.enabled && { type: { notIn: FOLLOW_UPS } }),
           enrollment: { emailAutomationEnabledAt: { not: null } },
           OR: [
-            { type: TrainingReminderType.ATTENTION },
             { enrollment: { status: { in: [TrainingStatus.PASSED, TrainingStatus.ATTENTION_REQUIRED] } } },
-            {
-              enrollment: {
-                resourceProfile: {
-                  user: { emailVerifiedAt: { not: null } }
-                }
-              }
-            }
+            { enrollment: { resourceProfile: { user: eligibleUser } } }
           ]
         },
         orderBy: { scheduledFor: "asc" },
@@ -613,37 +640,55 @@ export class TrainingService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  private async trainingRule() {
+    return (await this.prisma.communicationRule.findUnique({ where: { key: "TRAINING" } })) ?? defaultRules.TRAINING;
+  }
+
   private async processEmailLog(id: string) {
+    if (clientDeliveryPaused(this.configService)) return;
     const claimed = await this.prisma.trainingEmailLog.updateMany({
       where: {
         id,
         status: TrainingEmailStatus.PENDING,
+        scheduledFor: { gte: clientDeliveryStart(this.configService), lte: new Date() },
         enrollment: { emailAutomationEnabledAt: { not: null } }
       },
       data: { status: TrainingEmailStatus.PROCESSING, processingAt: new Date() }
     });
     if (!claimed.count) return;
+    const rule = await this.trainingRule();
     const log = await this.prisma.trainingEmailLog.findUnique({
       where: { id },
       include: {
         enrollment: {
           include: {
-            resourceProfile: { include: { user: { select: { email: true, emailVerifiedAt: true } } } },
+            resourceProfile: {
+              select: {
+                displayName: true, isInternalTest: true,
+                user: { select: {
+                  email: true, emailVerifiedAt: true, status: true, role: true,
+                  familyProfile: { select: { isInternalTest: true } }
+                } }
+              }
+            },
             lessonProgress: true
           }
         }
       }
     });
-    if (!log) return;
+    if (!log || log.status !== TrainingEmailStatus.PROCESSING) return;
     const { enrollment } = log;
-    if (!enrollment.emailAutomationEnabledAt || !this.getEmailAutomationState().enabled) {
+    const followUp = FOLLOW_UPS.includes(log.type);
+    if (!enrollment.emailAutomationEnabledAt || !this.getEmailAutomationState().enabled || (followUp && !rule.enabled)) {
       await this.prisma.trainingEmailLog.updateMany({
         where: { id, status: TrainingEmailStatus.PROCESSING },
         data: { status: TrainingEmailStatus.PENDING, processingAt: null }
       });
       return;
     }
-    if (!this.shouldSend(log.type, enrollment.status)) {
+    const { user, isInternalTest } = enrollment.resourceProfile;
+    if (!this.shouldSend(log.type, enrollment.status) || !user.emailVerifiedAt || user.status !== "ACTIVE" ||
+      user.role === "ADMIN" || isInternalTest || user.familyProfile?.isInternalTest) {
       await this.prisma.trainingEmailLog.update({
         where: { id },
         data: { status: TrainingEmailStatus.SKIPPED, processingAt: null, lastError: "Condition non applicable" }
@@ -666,7 +711,14 @@ export class TrainingService implements OnModuleInit, OnModuleDestroy {
               frontendUrl
             })
           }
-        : {
+        : followUp ? {
+            subject: rule.subject,
+            html: buildFabEmail({
+              frontendUrl, title: rule.title, intro: rule.body,
+              sections: [{ title: "Progression", body: `${progress} % de la formation complétée` }],
+              action: { label: "Continuer ma formation", href: `${frontendUrl.replace(/\/$/, "")}/me/formation` }
+            })
+          } : {
             subject: trainingEmailSubject(log.type),
             html: buildAllyTrainingEmail({
               displayName: enrollment.resourceProfile.displayName,
@@ -675,7 +727,9 @@ export class TrainingService implements OnModuleInit, OnModuleDestroy {
               frontendUrl
             })
           };
-    const result = await this.emailService.send({ to: recipient, ...message });
+    const result = await this.emailService.send({
+      to: recipient, ...message, sensitive: true, idempotencyKey: `fab-training-${log.id}`
+    }).catch(() => ({ ok: false, delivered: false, error: "Erreur d'envoi", messageId: undefined }));
     if (result.ok) {
       await this.prisma.trainingEmailLog.update({
         where: { id },
@@ -684,7 +738,7 @@ export class TrainingService implements OnModuleInit, OnModuleDestroy {
           sentAt: new Date(),
           processingAt: null,
           providerMessageId: result.messageId ?? null,
-          lastError: result.delivered ? null : "Courriel simulé par la configuration locale"
+          lastError: result.delivered ? null : SIMULATED_EMAIL
         }
       });
       return;
@@ -836,8 +890,8 @@ export class TrainingService implements OnModuleInit, OnModuleDestroy {
       attemptsUsed: quizAttempts.length,
       attemptsRemaining: Math.max(0, MAX_QUIZ_ATTEMPTS - quizAttempts.length),
       overdue:
-        enrollment.status !== TrainingStatus.PASSED &&
-        Date.now() - enrollment.assignedAt.getTime() >= 14 * 24 * 60 * 60_000,
+        Boolean(enrollment.emailAutomationEnabledAt) && EMAIL_ELIGIBLE_STATUSES.includes(enrollment.status) &&
+        enrollment.emailLogs.some((log: any) => log.type === TrainingReminderType.DAY_14 && log.scheduledFor <= new Date()),
       certificateAvailable: Boolean(enrollment.certificate),
       nextReminder:
         enrollment.emailAutomationEnabledAt
@@ -854,6 +908,7 @@ export class TrainingService implements OnModuleInit, OnModuleDestroy {
       emailLogs: enrollment.emailLogs.map((log: any) => ({
         type: log.type,
         status: log.status,
+        simulated: log.lastError === SIMULATED_EMAIL,
         scheduledFor: log.scheduledFor,
         sentAt: log.sentAt,
         retryCount: log.retryCount,
@@ -862,21 +917,22 @@ export class TrainingService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
-  private async scheduleInitialReminders(enrollmentId: string, assignedAt: Date) {
+  private async scheduleInitialReminders(enrollmentId: string, assignedAt: Date, delays: number[]) {
     const startAt = this.getConfiguredEmailStartAt();
     const baseline = startAt && assignedAt < startAt ? startAt : assignedAt;
     await Promise.all(
-      REMINDER_DELAYS.map(([type, days]) =>
+      reminderSchedule(delays).map(({ type, days }) =>
         this.prisma.trainingEmailLog.upsert({
           where: { enrollmentId_type: { enrollmentId, type } },
           update: {},
-          create: { enrollmentId, type, scheduledFor: new Date(baseline.getTime() + days * 24 * 60 * 60_000) }
+          create: { enrollmentId, type, scheduledFor: new Date(baseline.getTime() + days * DAY_MS) }
         })
       )
     );
   }
 
   private async rebasePendingInitialReminders(startAt: Date) {
+    const deliveryStart = clientDeliveryStart(this.configService);
     const enrollments = await this.prisma.trainingEnrollment.findMany({
       where: {
         status: { in: EMAIL_ELIGIBLE_STATUSES },
@@ -885,8 +941,12 @@ export class TrainingService implements OnModuleInit, OnModuleDestroy {
       select: {
         id: true,
         emailAutomationEnabledAt: true,
+        reminderDelays: true,
         emailLogs: {
-          where: { status: TrainingEmailStatus.PENDING, type: { in: INITIAL_REMINDER_TYPES } },
+          where: {
+            status: TrainingEmailStatus.PENDING, retryCount: 0, type: { in: INITIAL_REMINDER_TYPES },
+            ...(deliveryStart && { scheduledFor: { gte: deliveryStart } })
+          },
           select: { id: true, type: true, scheduledFor: true }
         }
       }
@@ -895,13 +955,18 @@ export class TrainingService implements OnModuleInit, OnModuleDestroy {
     for (const enrollment of enrollments) {
       const enabledAt = enrollment.emailAutomationEnabledAt ?? startAt;
       const baseline = enabledAt < startAt ? startAt : enabledAt;
+      const schedule = reminderSchedule(enrollment.reminderDelays);
       for (const log of enrollment.emailLogs) {
-        const reminder = REMINDER_DELAYS.find(([type]) => type === log.type);
+        const reminder = schedule.find(({ type }) => type === log.type);
         if (!reminder) continue;
-        const scheduledFor = new Date(baseline.getTime() + reminder[1] * 24 * 60 * 60_000);
+        const scheduledFor = new Date(baseline.getTime() + reminder.days * DAY_MS);
         if (log.scheduledFor.getTime() === scheduledFor.getTime()) continue;
         const updated = await this.prisma.trainingEmailLog.updateMany({
-          where: { id: log.id, status: TrainingEmailStatus.PENDING },
+          where: {
+            id: log.id, status: TrainingEmailStatus.PENDING, retryCount: 0,
+            ...(deliveryStart && { scheduledFor: { gte: deliveryStart } }),
+            enrollment: { emailAutomationEnabledAt: enabledAt }
+          },
           data: { scheduledFor }
         });
         rescheduled += updated.count;
@@ -952,7 +1017,7 @@ export class TrainingService implements OnModuleInit, OnModuleDestroy {
     const requested = this.configService.get<string>("ALLY_TRAINING_EMAILS_ENABLED", "false") === "true";
     const rawStartAt = (this.configService.get<string>("ALLY_TRAINING_EMAILS_START_AT", "") ?? "").trim();
     const startAt = this.getConfiguredEmailStartAt();
-    if (!requested) return { requested, enabled: false, status: "PAUSED", startAt };
+    if (!requested || clientDeliveryPaused(this.configService)) return { requested, enabled: false, status: "PAUSED", startAt };
     if (!rawStartAt || !startAt) return { requested, enabled: false, status: "MISCONFIGURED", startAt: null };
     if (startAt > now) return { requested, enabled: false, status: "SCHEDULED", startAt };
     return { requested, enabled: true, status: "ACTIVE", startAt };

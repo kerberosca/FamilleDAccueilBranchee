@@ -3,9 +3,11 @@ import { ConfigService } from "@nestjs/config";
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { PrismaService } from "../../prisma/prisma.service";
-import { CyberimpactService, NEWSLETTER_UNAVAILABLE } from "./cyberimpact.service";
+import { defaultRules } from "../communications/rules";
+import { clientDeliveryPaused } from "../email/client-delivery";
 import { SubscribeNewsletterDto } from "./newsletter.dto";
 
+const NEWSLETTER_UNAVAILABLE = "L’inscription est temporairement indisponible. Réessayez dans quelques minutes.";
 export const CONSENT_VERSION = "fab-infolettre-2026-10-12";
 export const CONSENT_TEXT = "En cliquant sur « Je m’inscris », je consens à recevoir par courriel les nouvelles de FAB et les détails de son lancement, envoyés par Forméduc (Famille d’accueil branchée). Je peux me désabonner en tout temps grâce au lien dans chaque courriel.";
 type FormPayload = { id: string; issuedAt: number; source: "site" | "congres"; binding: string; consentVersion: string };
@@ -15,8 +17,7 @@ type RequestContext = { ip: string; userAgent: string };
 export class NewsletterService {
   constructor(
     private readonly config: ConfigService,
-    private readonly prisma: PrismaService,
-    private readonly cyberimpact: CyberimpactService
+    private readonly prisma: PrismaService
   ) {}
 
   challenge(source: "site" | "congres", context: RequestContext) {
@@ -31,40 +32,44 @@ export class NewsletterService {
     const payload = this.verifyToken(dto.formToken, dto.source, context);
     if (dto.website || !dto.consent) throw new BadRequestException("Le formulaire n’a pas pu être validé. Rechargez la page et réessayez.");
 
-    let proof;
     try {
-      // La preuve est durable AVANT l'ajout chez Cyberimpact, même si l'envoi échoue.
-      proof = await this.prisma.newsletterConsent.create({ data: {
-        requestId: payload.id, email: dto.email, firstName: dto.firstName, source: dto.source,
-        consentVersion: CONSENT_VERSION, consentText: CONSENT_TEXT,
-        ipAddress: context.ip.slice(0, 64), userAgent: context.userAgent.slice(0, 500)
-      } });
-    } catch (error) {
-      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
-        const previous = await this.prisma.newsletterConsent.findUnique({ where: { requestId: payload.id } });
-        if (previous?.status === "SYNCED" && previous.email === dto.email && previous.source === dto.source) return { subscribed: true };
-        throw new ConflictException("Cette demande a déjà été envoyée. Rechargez la page avant de réessayer.");
-      }
-      throw new ServiceUnavailableException(NEWSLETTER_UNAVAILABLE);
-    }
-
-    try {
-      const memberId = await this.cyberimpact.subscribe(dto.email, dto.firstName, dto.source, proof.id);
-      await this.prisma.newsletterConsent.update({ where: { id: proof.id }, data: {
-        status: "SYNCED", providerMemberId: memberId, completedAt: new Date()
-      } });
+      await this.prisma.$transaction(async tx => {
+        const { email, firstName, source } = dto;
+        await tx.newsletterConsent.create({ data: {
+          requestId: payload.id, email, firstName, source,
+          consentVersion: CONSENT_VERSION, consentText: CONSENT_TEXT,
+          ipAddress: context.ip.slice(0, 64), userAgent: context.userAgent.slice(0, 500),
+          status: "REGISTERED", completedAt: new Date()
+        } });
+        const rule = await tx.communicationRule.findUnique({ where: { key: "WELCOME" } }) ?? defaultRules.WELCOME;
+        // L’unicité par courriel protège le message de bienvenue et les retraits.
+        await tx.newsletterSubscriber.createMany({ data: [{
+          email, firstName, sources: [source], groups: [],
+          welcomeAt: rule.enabled && !clientDeliveryPaused(this.config)
+            ? new Date(Date.now() + rule.delays[0] * 86400000)
+            : null
+        }], skipDuplicates: true });
+        const current = await tx.newsletterSubscriber.findUniqueOrThrow({ where: { email } });
+        if (!current.active) throw new BadRequestException("Cette adresse a été retirée de l’infolettre. Contactez l’équipe de FAB pour toute question.");
+        await tx.newsletterSubscriber.updateMany({
+          where: { email, NOT: { sources: { has: source } } }, data: { sources: { push: source } }
+        });
+      });
       return { subscribed: true };
     } catch (error) {
-      // En cas d'erreur après l'ajout, un nouvel essai vérifie les groupes sans redéclencher le bienvenue.
-      await this.prisma.newsletterConsent.update({ where: { id: proof.id }, data: { status: "FAILED" } }).catch(() => undefined);
-      if (error instanceof BadRequestException || error instanceof ServiceUnavailableException) throw error;
+      if (error instanceof BadRequestException) throw error;
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+        const previous = await this.prisma.newsletterConsent.findUnique({ where: { requestId: payload.id } });
+        if (previous?.status === "REGISTERED" && previous.email === dto.email && previous.source === dto.source) return { subscribed: true };
+        throw new ConflictException("Cette demande a déjà été envoyée. Rechargez la page avant de réessayer.");
+      }
       throw new ServiceUnavailableException(NEWSLETTER_UNAVAILABLE);
     }
   }
 
   private ensureConfigured() {
     if (this.config.get<string>("NEWSLETTER_ENABLED") !== "true" ||
-      !this.config.get<string>("CYBERIMPACT_API_TOKEN") || !this.config.get<string>("NEWSLETTER_FORM_SECRET")) {
+      !this.config.get<string>("NEWSLETTER_FORM_SECRET")) {
       throw new ServiceUnavailableException(NEWSLETTER_UNAVAILABLE);
     }
   }

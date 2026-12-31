@@ -7,12 +7,13 @@ import { Card } from "../../components/ui/card";
 import { Input } from "../../components/ui/input";
 import { RequireAuth } from "../../components/require-auth";
 import { ResourceDocumentsPanel } from "../../components/resource-documents-panel";
+import { CommunicationsPanel } from "../../components/communications-panel";
 import { TrainingAdminPanel } from "../../components/training-admin-panel";
 import { apiDelete, apiGet, apiPatch, apiPost } from "../../lib/api";
 import { useAuth } from "../../lib/auth-context";
 import { useMaintenance } from "../../lib/maintenance-context";
 
-type Tab = "families" | "resources" | "training" | "audit";
+type Tab = "families" | "resources" | "training" | "communications" | "audit";
 
 type MeResponse = { id: string; email: string; role: string; status: string };
 type PageMeta = { total: number; page: number; pageSize: number; totalPages: number };
@@ -429,6 +430,7 @@ export default function AdminPage() {
           setSelectedResourceIds([]);
           return;
         }
+        if (tab !== "audit") return;
         const data = await apiGet<AuditResponse>(auditUrl, { token: accessToken });
         setAuditItems(data.items);
         setAuditMeta({ total: data.total, page: data.page, pageSize: data.pageSize, totalPages: data.totalPages });
@@ -770,6 +772,9 @@ export default function AdminPage() {
               <Button variant={tab === "training" ? "primary" : "secondary"} onClick={() => setTab("training")}>
                 Parcours alliés
               </Button>
+              <Button variant={tab === "communications" ? "primary" : "secondary"} onClick={() => setTab("communications")}>
+                Communications
+              </Button>
               <Button variant={tab === "audit" ? "primary" : "secondary"} onClick={() => setTab("audit")}>
                 Audit
               </Button>
@@ -842,7 +847,7 @@ export default function AdminPage() {
                               {family.subscription.currentPeriodEnd
                                 ? ` · Fin de période : ${new Date(family.subscription.currentPeriodEnd).toLocaleDateString("fr-CA")}`
                                 : ""}
-                              {family.subscription.cancelAtPeriodEnd ? " · Annulation planifiée" : ""}
+                              {family.subscription.status !== "CANCELED" && family.subscription.cancelAtPeriodEnd ? " · Annulation planifiée" : ""}
                               {family.subscription.paymentFailedAt ? " · Dernier paiement échoué" : ""}
                             </p>
                           ) : null}
@@ -1044,9 +1049,9 @@ export default function AdminPage() {
                             </p>
                           ) : null}
                           <p className={resource.documentRequirements?.complete ? "text-xs text-emerald-300" : "text-xs text-amber-200"}>
-                            Documents : {resource.documentRequirements?.complete ? "complets" : "incomplets"}
+                            Pièces déposées sur le site : {resource.documentRequirements?.complete ? "complètes" : "incomplètes"}
                             {resource.documentRequirements?.missing?.length
-                              ? ` - manquants: ${resource.documentRequirements.missing.map((type) => formatLabel(DOCUMENT_TYPE_LABELS, type)).join(", ")}`
+                              ? ` - manquantes : ${resource.documentRequirements.missing.map((type) => formatLabel(DOCUMENT_TYPE_LABELS, type)).join(", ")}`
                               : null}
                           </p>
                           {resource.verificationStatus === "VERIFIED" && resource.publishStatus === "PUBLISHED" && missingRequirementLabels(resource).length > 0 ? (
@@ -1057,7 +1062,7 @@ export default function AdminPage() {
                           <details className="mt-1 text-xs">
                             <summary className="cursor-pointer text-cyan-400">Documents privés</summary>
                             <div className="mt-2">
-                              <ResourceDocumentsPanel token={accessToken} resourceId={resource.id} admin compact />
+                              <ResourceDocumentsPanel key={`${resource.id}-${resource.backgroundCheckStatus}`} token={accessToken} resourceId={resource.id} admin compact />
                             </div>
                           </details>
                           {resource.allyRegistration ? (
@@ -1167,6 +1172,7 @@ export default function AdminPage() {
             ) : null}
 
             {tab === "training" ? <TrainingAdminPanel /> : null}
+            {tab === "communications" && accessToken ? <CommunicationsPanel token={accessToken} /> : null}
 
             {tab === "audit" ? (
               <Card className={`space-y-3 ${ADMIN_CARD_CLASS}`}>

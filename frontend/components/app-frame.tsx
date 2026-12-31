@@ -7,7 +7,7 @@ import { useEffect, useState } from "react";
 import { Button } from "./ui/button";
 import { useAuth } from "../lib/auth-context";
 import { apiGet, apiPost } from "../lib/api";
-import { getRoleFromAccessToken } from "../lib/jwt-role";
+import { getRoleFromAccessToken, getSessionInfo } from "../lib/jwt-role";
 import { useDevMode } from "../lib/dev-mode";
 import { useMaintenance } from "../lib/maintenance-context";
 import { CookieBanner } from "./cookie-banner";
@@ -27,6 +27,7 @@ function NavLink({
   return (
     <Link
       href={href}
+      aria-current={pathname === href ? "page" : undefined}
       onClick={onClick}
       className={`
         relative rounded-lg px-3 py-2.5 text-sm font-medium no-underline transition-all duration-200
@@ -52,6 +53,10 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
   const { maintenance } = useMaintenance();
   const pathname = usePathname();
   const userRole = getRoleFromAccessToken(accessToken);
+  const draftOnly = Boolean(getSessionInfo(accessToken)?.draftOnly);
+  const routeToDraft = draftOnly && ["/me", "/messages", "/billing"].some(
+    (route) => pathname === route || pathname.startsWith(route + "/")
+  );
   const canUseProfile = userRole === "FAMILY" || userRole === "RESOURCE" || userRole === "ADMIN";
   const canUseSearch = !isAuthenticated || userRole === "FAMILY" || userRole === "ADMIN";
   const canUseMessages = userRole === "FAMILY" || userRole === "RESOURCE" || userRole === "ADMIN";
@@ -61,20 +66,26 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
   const [switchError, setSwitchError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!accessToken) { setAvailableRoles([]); return; }
+    if (routeToDraft) router.replace("/onboarding/resource");
+  }, [routeToDraft, router]);
+
+  useEffect(() => {
+    if (!accessToken || draftOnly) { setAvailableRoles([]); return; }
     let cancelled = false;
     void apiGet<{ availableRoles?: string[] }>("/users/me", { token: accessToken })
       .then((me) => { if (!cancelled) setAvailableRoles(me.availableRoles ?? []); })
       .catch(() => { if (!cancelled) setAvailableRoles([]); });
     return () => { cancelled = true; };
-  }, [accessToken]);
+  }, [accessToken, draftOnly]);
+
+  const [loggingOut, setLoggingOut] = useState(false);
+  const [logoSrc, setLogoSrc] = useState("/images/logo.png");
+  const [logoError, setLogoError] = useState(false);
 
   if (maintenance === true && pathname !== "/admin" && pathname !== "/login") {
     return <MaintenancePage />;
   }
-  const [loggingOut, setLoggingOut] = useState(false);
-  const [logoSrc, setLogoSrc] = useState("/images/logo.png");
-  const [logoError, setLogoError] = useState(false);
+  if (routeToDraft) return <main className="mx-auto max-w-xl p-8">Ouverture de votre candidature…</main>;
 
   const confirmNavigationIfDirty = () => {
     const hasUnsavedChanges = Boolean((window as { __fabUnsavedChanges?: boolean }).__fabUnsavedChanges);
@@ -123,7 +134,7 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
           aria-hidden
         />
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-4 py-3 sm:px-8">
-          <div className="flex items-center gap-6 sm:gap-10">
+          <div className="flex min-w-0 flex-wrap items-center gap-2 sm:gap-10">
             <Link
               href="/"
               onClick={handleNavClick}
@@ -155,13 +166,14 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
               {!isAuthenticated && <NavLink href="/login" onClick={handleNavClick}>Connexion</NavLink>}
               {isDevMode && <NavLink href="/dev" onClick={handleNavClick}>Dev</NavLink>}
               {canUseProfile && <NavLink href="/me" onClick={handleNavClick}>Mon profil</NavLink>}
+              {draftOnly && <NavLink href="/onboarding/resource" onClick={handleNavClick}>Ma candidature</NavLink>}
               {userRole === "RESOURCE" && <NavLink href="/me/formation" onClick={handleNavClick}>Formation</NavLink>}
               {canUseSearch && <NavLink href="/search" onClick={handleNavClick}>Recherche</NavLink>}
               {canUseMessages && <NavLink href="/messages" onClick={handleNavClick}>Messages</NavLink>}
               {canUseAdmin && <NavLink href="/admin" onClick={handleNavClick}>Admin</NavLink>}
             </nav>
           </div>
-          <div className="flex items-center gap-2 sm:gap-3">
+          <div className="flex min-w-0 flex-wrap items-center gap-2 sm:gap-3">
             {availableRoles.includes("FAMILY") && availableRoles.includes("RESOURCE") && userRole !== "ADMIN" ? (
               <button type="button" onClick={switchAccountSpace} disabled={switchingRole}
                 className="rounded-lg border border-cyan-500/50 bg-[#1d1840] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#292358] disabled:opacity-50">

@@ -10,8 +10,15 @@ export class HttpExceptionFilter implements ExceptionFilter {
     const response = ctx.getResponse<Response>();
     const request = ctx.getRequest<Request>();
 
-    const status = exception instanceof HttpException ? exception.getStatus() : HttpStatus.INTERNAL_SERVER_ERROR;
-    const parsed = this.parseException(exception);
+    // Express peut refuser le corps avant que Nest n'ait construit une HttpException.
+    // Ne jamais renvoyer les détails du décodeur ni le contenu de la requête.
+    const malformedBody = exception instanceof Error && "status" in exception &&
+      exception.status === HttpStatus.BAD_REQUEST && exception.name === "BadRequestError";
+    const status = exception instanceof HttpException ? exception.getStatus() :
+      malformedBody ? HttpStatus.BAD_REQUEST : HttpStatus.INTERNAL_SERVER_ERROR;
+    const parsed = malformedBody
+      ? { error: "BadRequest", message: "Le corps de la requête est invalide." }
+      : this.parseException(exception);
 
     if (status === HttpStatus.INTERNAL_SERVER_ERROR) {
       this.logger.error(

@@ -5,14 +5,13 @@ const ADMIN_TOKEN = "header.eyJyb2xlIjoiQURNSU4ifQ.signature";
 test("l'approbation individuelle avertit l'admin et garde les critères en attente visibles", async ({ page }) => {
   let published = false;
   let complete = false;
+  const decisions: Record<string, string> = {};
   const moderationRequests: Array<Record<string, unknown>> = [];
 
-  await page.addInitScript((token) => {
-    window.localStorage.setItem("fab.dev.access_token", token);
-    window.localStorage.setItem("fab-cookie-notice-seen", "1");
-  }, ADMIN_TOKEN);
+  await page.addInitScript(() => window.localStorage.setItem("fab-cookie-notice-seen", "1"));
   await page.route("**/api/v1/**", async (route) => {
     const path = new URL(route.request().url()).pathname;
+    if (path.endsWith("/auth/refresh")) return route.fulfill({ json: { accessToken: ADMIN_TOKEN } });
     if (path.endsWith("/users/me")) {
       await route.fulfill({ json: { id: "admin-ui", email: "admin@local.test", role: "ADMIN", status: "ACTIVE" } });
     } else if (path.endsWith("/maintenance/status")) {
@@ -35,6 +34,15 @@ test("l'approbation individuelle avertit l'admin et garde les critères en atten
           user: { id: "user-incomplete", email: "ally@local.test", emailVerified: true, status: "ACTIVE", role: "RESOURCE" }
         }]
       } });
+    } else if (path.includes("/resource-documents/admin/resource/ally-incomplete")) {
+      if (path.endsWith("/decision")) {
+        const { type, decision } = route.request().postDataJSON();
+        if (decision === "PENDING") delete decisions[type];
+        else decisions[type] = decision;
+      }
+      const required = ["BACKGROUND_CHECK", "RCR_PROOF"];
+      const missing = required.filter((type) => !decisions[type]);
+      await route.fulfill({ json: { documents: [], requirements: { required, missing, complete: !missing.length, decisions } } });
     } else if (path.endsWith("/profiles/resource/ally-incomplete/moderation")) {
       moderationRequests.push(route.request().postDataJSON() as Record<string, unknown>);
       published = true;
@@ -48,6 +56,19 @@ test("l'approbation individuelle avertit l'admin et garde les critères en atten
   await page.getByRole("button", { name: "Alliés", exact: true }).click();
   const approve = page.getByRole("button", { name: "Approuver + publier" });
   await expect(approve).toBeEnabled();
+
+  await page.getByText("Documents privés", { exact: true }).click();
+  const background = page.getByRole("combobox", { name: "Rappels pour la pièce Antécédents" });
+  const rcr = page.getByRole("combobox", { name: "Rappels pour la pièce Preuve RCR" });
+  await background.selectOption("RECEIVED_OFFLINE");
+  await expect(background).toHaveValue("RECEIVED_OFFLINE");
+  await expect(page.getByText("Document manquant.", { exact: true })).toHaveCount(1);
+  await rcr.selectOption("WAIVED");
+  await expect(page.getByText("Aucune pièce à fournir", { exact: true })).toBeVisible();
+  expect(moderationRequests).toHaveLength(0);
+  await rcr.selectOption("PENDING");
+  await expect(page.getByText("Document manquant.", { exact: true })).toHaveCount(1);
+  await expect(background).toHaveValue("RECEIVED_OFFLINE");
 
   page.once("dialog", async (dialog) => {
     expect(dialog.message()).toContain("Antécédents");
@@ -74,12 +95,10 @@ test("l'approbation individuelle avertit l'admin et garde les critères en atten
 test("l'approbation groupée avertit seulement des dossiers incomplets", async ({ page }) => {
   const bulkRequests: Array<Record<string, unknown>> = [];
 
-  await page.addInitScript((token) => {
-    window.localStorage.setItem("fab.dev.access_token", token);
-    window.localStorage.setItem("fab-cookie-notice-seen", "1");
-  }, ADMIN_TOKEN);
+  await page.addInitScript(() => window.localStorage.setItem("fab-cookie-notice-seen", "1"));
   await page.route("**/api/v1/**", async (route) => {
     const path = new URL(route.request().url()).pathname;
+    if (path.endsWith("/auth/refresh")) return route.fulfill({ json: { accessToken: ADMIN_TOKEN } });
     if (path.endsWith("/users/me")) {
       await route.fulfill({ json: { id: "admin-ui", email: "admin@local.test", role: "ADMIN", status: "ACTIVE" } });
     } else if (path.endsWith("/maintenance/status")) {

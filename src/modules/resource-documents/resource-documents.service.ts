@@ -6,13 +6,14 @@ import {
   StreamableFile
 } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
-import { ResourceDocument, ResourceDocumentType, Role } from "@prisma/client";
+import { BackgroundCheckStatus, ResourceDocument, ResourceDocumentType, Role } from "@prisma/client";
 import { createReadStream, promises as fs } from "fs";
 import { extname, join, resolve } from "path";
 import { randomBytes } from "crypto";
 import { JwtPayload } from "../../common/types/jwt-payload.type";
 import { PrismaService } from "../../prisma/prisma.service";
 import { UsersService } from "../users/users.service";
+import { DocumentDecisionDto } from "./document-decision.dto";
 
 const ACCEPTED_TYPES: Record<string, { extension: string; mimeTypes: string[] }> = {
   ".pdf": { extension: "pdf", mimeTypes: ["application/pdf"] },
@@ -54,24 +55,62 @@ export class ResourceDocumentsService {
   }
 
   async listMine(user: JwtPayload) {
-    const profile = await this.getResourceProfileForUser(user.sub);
-    const documents = await this.listActiveDocuments(profile.id);
-    return {
-      documents: documents.map(toDocumentDto),
-      requirements: this.buildRequirements(documents, profile.allyRegistration)
-    };
+    return this.listPrivateDocuments({ userId: user.sub });
   }
 
   async listForAdmin(resourceId: string) {
-    const profile = await this.prisma.resourceProfile.findUnique({ where: { id: resourceId } });
+    return this.listPrivateDocuments({ id: resourceId });
+  }
+
+  private async listPrivateDocuments(where: { userId: string } | { id: string }) {
+    const profile = await this.prisma.resourceProfile.findUnique({
+      where,
+      select: {
+        allyRegistration: true,
+        backgroundCheckStatus: true,
+        documents: { where: { deletedAt: null }, orderBy: { uploadedAt: "desc" } },
+        documentDecisions: { select: { type: true, decision: true } }
+      }
+    });
     if (!profile) {
       throw new NotFoundException("Profil allie introuvable.");
     }
-    const documents = await this.listActiveDocuments(resourceId);
     return {
-      documents: documents.map(toDocumentDto),
-      requirements: this.buildRequirements(documents, profile.allyRegistration)
+      documents: profile.documents.map(toDocumentDto),
+      requirements: this.reminderRequirements(profile)
     };
+  }
+
+  async setDecision(actorUserId: string, resourceProfileId: string, { type, decision }: DocumentDecisionDto) {
+    await this.prisma.$transaction(async (tx) => {
+      const profile = await tx.resourceProfile.findUnique({
+        where: { id: resourceProfileId },
+        select: { allyRegistration: true }
+      });
+      if (!profile) throw new NotFoundException("Profil allié introuvable.");
+      if (decision !== "PENDING" && !this.buildRequirements([], profile.allyRegistration).required.includes(type)) {
+        throw new BadRequestException("Cette pièce n’est pas requise dans ce dossier.");
+      }
+      if (decision === "PENDING") {
+        await tx.documentDecision.deleteMany({ where: { resourceProfileId, type } });
+      } else {
+        await tx.documentDecision.upsert({
+          where: { resourceProfileId_type: { resourceProfileId, type } },
+          update: { decision },
+          create: { resourceProfileId, type, decision }
+        });
+      }
+      await tx.adminAuditLog.create({
+        data: {
+          actorUserId,
+          action: "RESOURCE_DOCUMENT_REMINDER_DECISION",
+          targetType: "RESOURCE_PROFILE",
+          targetId: resourceProfileId,
+          payload: { type, decision }
+        }
+      });
+    });
+    return this.listForAdmin(resourceProfileId);
   }
 
   async uploadMine(user: JwtPayload, type: ResourceDocumentType, file: UploadedFile | undefined) {
@@ -210,19 +249,31 @@ export class ResourceDocumentsService {
     return { required, missing, complete: missing.length === 0 };
   }
 
+  // Ces décisions concernent les demandes de pièces. La modération vérifie toujours les dépôts réels.
+  reminderRequirements(profile: {
+    documents: Pick<ResourceDocument, "type">[];
+    documentDecisions: { type: ResourceDocumentType; decision: string }[];
+    allyRegistration: unknown;
+    backgroundCheckStatus: BackgroundCheckStatus;
+  }) {
+    const requirements = this.buildRequirements(profile.documents, profile.allyRegistration);
+    const decisions: Partial<Record<ResourceDocumentType, string>> = {};
+    if (profile.backgroundCheckStatus === BackgroundCheckStatus.RECEIVED) {
+      decisions.BACKGROUND_CHECK = "RECEIVED";
+    }
+    for (const { type, decision } of profile.documentDecisions) {
+      if (decision === "WAIVED" || decision === "RECEIVED_OFFLINE") decisions[type] = decision;
+    }
+    const missing = requirements.missing.filter((type) => !decisions[type]);
+    return { required: requirements.required, decisions, missing, complete: missing.length === 0 };
+  }
+
   private async getResourceProfileForUser(userId: string) {
     const profile = await this.prisma.resourceProfile.findUnique({ where: { userId } });
     if (!profile) {
       throw new NotFoundException("Profil allie introuvable.");
     }
     return profile;
-  }
-
-  private async listActiveDocuments(resourceProfileId: string) {
-    return this.prisma.resourceDocument.findMany({
-      where: { resourceProfileId, deletedAt: null },
-      orderBy: { uploadedAt: "desc" }
-    });
   }
 
   private validateFile(file: UploadedFile) {

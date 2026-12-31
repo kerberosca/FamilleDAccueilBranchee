@@ -1,8 +1,12 @@
 import { Injectable, Logger } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { Resend } from "resend";
+import { clientDeliveryPaused } from "./client-delivery";
+import { logoAttachment, logoCid } from "./email-logo";
 
 export type SendMailOptions = {
+  /** Seuls les liens de confirmation et de récupération demandés restent disponibles avant le lancement. */
+  purpose?: "email-verification" | "password-reset";
   to: string;
   subject: string;
   html: string;
@@ -58,9 +62,13 @@ export class EmailService {
   }
 
   /**
-   * Envoie un email. Si Resend n'est pas configuré, log le contenu et retourne sans erreur.
+   * Envoie un email. Une simulation ne doit jamais journaliser le contenu ni les liens privés.
    */
   async send(options: SendMailOptions): Promise<SendMailResult> {
+    if (options.purpose !== "email-verification" && options.purpose !== "password-reset" &&
+        clientDeliveryPaused(this.configService)) {
+      return { ok: false, delivered: false, error: "client_delivery_paused" };
+    }
     const { to, subject, html, from, idempotencyKey, sensitive = false } = options;
     const fromAddress = from ?? this.from;
 
@@ -81,8 +89,7 @@ export class EmailService {
       if (sensitive) {
         this.logger.log(`Courriel financier non envoyé : ${reason}.`);
       } else {
-        this.logger.log(`[Email simulé - ${reason}] to=${to} subject=${subject}`);
-        this.logger.debug(html);
+        this.logger.log(`Courriel simulé (${reason}).`);
       }
       return { ok: true, delivered: false };
     }
@@ -92,6 +99,7 @@ export class EmailService {
         from: fromAddress,
         to: [to],
         subject,
+        ...(html.includes('src="' + logoCid + '"') && { attachments: [logoAttachment()] }),
         html
       };
       const { data, error } = idempotencyKey

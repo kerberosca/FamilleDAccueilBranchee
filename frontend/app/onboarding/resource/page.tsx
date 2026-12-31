@@ -1,14 +1,15 @@
 "use client";
 
 import Link from "next/link";
-import { FormEvent, useState } from "react";
-import { AllyOnboardingWizard, AllyRegisterSubmitPayload } from "../../../components/ally-onboarding-wizard";
+import { FormEvent, useEffect, useState } from "react";
+import { AllyDraft, AllyOnboardingWizard, AllyRegisterSubmitPayload } from "../../../components/ally-onboarding-wizard";
 import { ResourceDocumentsPanel } from "../../../components/resource-documents-panel";
 import { Alert } from "../../../components/ui/alert";
 import { Button } from "../../../components/ui/button";
 import { Input } from "../../../components/ui/input";
-import { ApiError, apiPost } from "../../../lib/api";
+import { apiDelete, ApiError, apiGet, apiPatch, apiPost } from "../../../lib/api";
 import { useAuth } from "../../../lib/auth-context";
+import { getSessionInfo } from "../../../lib/jwt-role";
 
 type RegisterResponse = {
   accessToken: string;
@@ -25,12 +26,12 @@ export default function ResourceOnboardingPage() {
   const [loginError, setLoginError] = useState<string | null>(null);
   const [connecting, setConnecting] = useState(false);
 
-  const addAllySpace = async (p: Omit<AllyRegisterSubmitPayload, "email" | "password">, token: string) => {
+  const addAllySpace = async (p: Omit<AllyRegisterSubmitPayload, "email" | "password">, token: string, draftUpdatedAt?: string) => {
     const response = await apiPost<RegisterResponse>("/auth/roles", {
       token,
       body: { role: "RESOURCE", allyType: p.allyType, displayName: p.displayName,
         postalCode: p.postalCode, city: p.city, region: p.region,
-        contactPhone: p.contactPhone, allyRegistration: p.allyRegistration }
+        contactPhone: p.contactPhone, allyRegistration: p.allyRegistration, draftUpdatedAt }
     });
     setTokens(response.accessToken, response.refreshToken ?? null);
     setDocumentToken(response.accessToken);
@@ -130,19 +131,91 @@ export default function ResourceOnboardingPage() {
             </Alert>
             <ResourceDocumentsPanel token={documentToken} />
           </div>
-        ) : (
-          <AllyOnboardingWizard
-            mode={accessToken ? "add" : "register"}
-            onAdd={async (p) => {
-              if (!accessToken) throw new Error("Connectez-vous pour ajouter cet espace.");
-              await addAllySpace(p, accessToken);
-            }}
-            onRegister={async (p) => {
-              await handleRegister(p);
-            }}
-          />
-        )}
+        ) : accessToken ? (
+          <AccountApplication key={getSessionInfo(accessToken)?.sub ?? accessToken} token={accessToken}
+            submit={(answers, stamp) => addAllySpace(answers, accessToken, stamp)} />
+        ) : <AllyOnboardingWizard mode="register" onRegister={handleRegister} />}
       </div>
     </main>
+  );
+}
+
+type DraftResponse = { email: string; confirmed: boolean; submitted: boolean; draft: AllyDraft | null };
+
+function AccountApplication({ token, submit }: {
+  token: string;
+  submit: (answers: Omit<AllyRegisterSubmitPayload, "email" | "password">, stamp?: string) => Promise<void>;
+}) {
+  const [account, setAccount] = useState<DraftResponse | null>(null);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [reload, setReload] = useState(0);
+  useEffect(() => {
+    if (account) return;
+    const controller = new AbortController();
+    setError("");
+    void apiGet<DraftResponse>("/auth/ally-draft", { token, cache: "no-store", signal: controller.signal })
+      .then((response) => { if (!controller.signal.aborted) setAccount(response); })
+      .catch((err) => {
+        if (!controller.signal.aborted) setError(err instanceof Error ? err.message : "Chargement impossible.");
+      });
+    return () => controller.abort();
+  }, [token, reload, account]);
+
+  const resend = async () => {
+    try {
+      await apiPost("/auth/resend-email-verification", { token });
+      setNotice("Consultez votre boîte de réception puis revenez ici pour activer la sauvegarde.");
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : "Envoi impossible. Réessayez.");
+    }
+  };
+  const refreshConfirmation = async () => {
+    try {
+      const current = await apiGet<DraftResponse>("/auth/ally-draft", { token, cache: "no-store" });
+      if (!current.confirmed && !current.submitted) {
+        setNotice("Votre adresse n’est pas encore confirmée. Ouvrez le lien reçu, puis réessayez.");
+        return;
+      }
+      if (current.draft && !window.confirm("Un brouillon existe déjà. Remplacer vos réponses actuelles par la version enregistrée ?")) return;
+      // Garder le formulaire monté si la confirmation arrive en cours de saisie.
+      setAccount(current);
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : "Vérification impossible. Réessayez.");
+    }
+  };
+  if (!account) return error ? (
+    <div className="space-y-3">
+      <Alert tone="error">{error}</Alert>
+      <Button onClick={() => setReload((n) => n + 1)}>Réessayer</Button>
+    </div>
+  ) : <Alert tone="info">Recherche de votre brouillon…</Alert>;
+  if (account.submitted) return (
+    <Alert tone="info">
+      Vous avez déjà un espace Allié. <Link href="/me" className="underline">Ouvrir mon profil</Link>
+    </Alert>
+  );
+  return (
+    <>
+      {!account.confirmed && (
+        <section className="space-y-2 rounded-xl border border-[#4e4771] bg-[#171134] p-4 text-sm text-slate-200">
+          <p>Confirmez votre adresse de connexion avant de commencer pour enregistrer vos réponses. Sinon, vous devrez tout remplir en une seule fois.</p>
+          <div className="flex flex-wrap gap-2">
+            <Button type="button" onClick={resend}>Renvoyer le lien</Button>
+            <Button type="button" variant="secondary" onClick={refreshConfirmation}>J’ai confirmé mon courriel</Button>
+          </div>
+          {notice && <p role="status">{notice}</p>}
+        </section>
+      )}
+      <AllyOnboardingWizard
+        key={account.draft?.updatedAt ?? "new"}
+        mode="add" onAdd={submit} accountEmail={account.email} draft={account.draft}
+        onSaveDraft={account.confirmed ? (body) => apiPatch("/auth/ally-draft", { token, body }) : undefined}
+        onDiscardDraft={async () => {
+          await apiDelete("/auth/ally-draft", { token });
+          setAccount(null);
+        }}
+      />
+    </>
   );
 }
